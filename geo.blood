@@ -1,0 +1,590 @@
+/// Pure geospatial analysis engine and cross-format converters:
+/// WGS84 mean-radius Haversine 2D/3D distance, track/segment/route statistics,
+/// iterative Ramer-Douglas-Peucker polyline simplification, and GPX <-> KML / TCX -> GPX converters.
+namespace gpx_kml
+
+/// IUGG WGS84 mean Earth radius in meters (`(2a + b) / 3`).
+pub const EARTH_MEAN_RADIUS_M: f64 = 6_371_008.8
+
+/// Degrees to radians conversion factor (`PI / 180`).
+priv const DEG_TO_RAD: f64 = std.f64.PI / 180.0
+
+/// Great-circle Haversine distance in meters between `(lat1, lon1)` and `(lat2, lon2)`
+/// on a sphere of WGS84 mean radius `6,371,008.8 m`.
+@inline
+pub fn haversine_distance_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let phi1: f64 = lat1 * DEG_TO_RAD
+    let phi2: f64 = lat2 * DEG_TO_RAD
+    let dphi: f64 = (lat2 - lat1) * DEG_TO_RAD
+    let dlam: f64 = (lon2 - lon1) * DEG_TO_RAD
+    let s1: f64 = std.f64.sin(dphi * 0.5)
+    let s2: f64 = std.f64.sin(dlam * 0.5)
+    let a_raw: f64 = s1 * s1 + std.f64.cos(phi1) * std.f64.cos(phi2) * s2 * s2
+    let a: f64 = std.f64.clamp(a_raw, 0.0, 1.0)
+    let c: f64 = 2.0 * std.f64.atan2(a.sqrt(), (1.0 - a).sqrt())
+    EARTH_MEAN_RADIUS_M * c
+}
+
+/// 3D point-to-point distance in meters combining 2D Haversine distance and elevation delta.
+@inline
+pub fn distance_3d_m(
+    lat1: f64,
+    lon1: f64,
+    ele1: Option<f64>,
+    lat2: f64,
+    lon2: f64,
+    ele2: Option<f64>,
+) -> f64 {
+    let d2d: f64 = haversine_distance_m(lat1, lon1, lat2, lon2)
+    if ele1 is .Some(e1) {
+        if ele2 is .Some(e2) {
+            let dz: f64 = e2 - e1
+            return (d2d * d2d + dz * dz).sqrt()
+        }
+    }
+    d2d
+}
+
+/// Summary geospatial and temporal metrics for a GPX `Track`, `TrackSegment`, or `Route`.
+@derive(Eq, Show)
+pub struct TrackStats {
+    /// Total number of points across all segments.
+    pub point_count: u64,
+    /// Number of segments evaluated.
+    pub segment_count: u64,
+    /// Cumulative 2D horizontal distance in meters.
+    pub distance_2d_m: f64,
+    /// Cumulative 3D distance in meters (falls back to 2D where elevation is missing).
+    pub distance_3d_m: f64,
+    /// Total positive elevation gain in meters.
+    pub elevation_gain_m: f64,
+    /// Total positive elevation descent (loss magnitude) in meters.
+    pub elevation_loss_m: f64,
+    /// Minimum observed elevation in meters, if any point had elevation.
+    pub min_elevation_m: Option<f64>,
+    /// Maximum observed elevation in meters, if any point had elevation.
+    pub max_elevation_m: Option<f64>,
+    /// Overall geographic bounding box, if at least one point is present.
+    pub bounds: Option<Bounds>,
+    /// Elapsed duration in seconds between first and last timestamped points, if present.
+    pub duration_secs: Option<f64>,
+}
+
+/// Construct zeroed `TrackStats`.
+@inline
+pub fn TrackStats.empty() -> TrackStats {
+    TrackStats {
+        point_count: 0u64,
+        segment_count: 0u64,
+        distance_2d_m: 0.0,
+        distance_3d_m: 0.0,
+        elevation_gain_m: 0.0,
+        elevation_loss_m: 0.0,
+        min_elevation_m: .None,
+        max_elevation_m: .None,
+        bounds: .None,
+        duration_secs: .None,
+    }
+}
+
+/// Accumulate statistics for one contiguous slice of waypoints into `stats` and timestamp span.
+priv fn accumulate_point_chain(
+    pts: [Waypoint],
+    mut stats: TrackStats,
+    mut first_ts: Option<IsoTimestamp>,
+    mut last_ts: Option<IsoTimestamp>,
+) {
+    let n: u64 = pts.len()
+    stats.point_count += n
+    let i: u64 = 0u64
+    let prev_ele: Option<f64> = .None
+    while i < n {
+        let p: Waypoint = pts[i]
+        stats.bounds = match stats.bounds {
+            .Some(b) => .Some(b.extend(p.lat, p.lon)),
+            .None => .Some(Bounds.from_point(p.lat, p.lon)),
+        }
+        if p.elevation is .Some(el) {
+            stats.min_elevation_m = match stats.min_elevation_m {
+                .Some(mn) => .Some(if el < mn { el } else { mn }),
+                .None => .Some(el),
+            }
+            stats.max_elevation_m = match stats.max_elevation_m {
+                .Some(mx) => .Some(if el > mx { el } else { mx }),
+                .None => .Some(el),
+            }
+            if prev_ele is .Some(pe) {
+                let de: f64 = el - pe
+                if de > 0.0 {
+                    stats.elevation_gain_m += de
+                } else if de < 0.0 {
+                    stats.elevation_loss_m += 0.0 - de
+                }
+            }
+            prev_ele = .Some(el)
+        }
+        if p.time is .Some(ts) {
+            if first_ts.is_none() {
+                first_ts = .Some(ts)
+            }
+            last_ts = .Some(ts)
+        }
+        if i > 0u64 {
+            let prev: Waypoint = pts[i - 1u64]
+            let d2: f64 = haversine_distance_m(prev.lat, prev.lon, p.lat, p.lon)
+            stats.distance_2d_m += d2
+            let d3: f64 = match prev.elevation {
+                .Some(e1) => match p.elevation {
+                    .Some(e2) => {
+                        let dz: f64 = e2 - e1
+                        (d2 * d2 + dz * dz).sqrt()
+                    },
+                    .None => d2,
+                },
+                .None => d2,
+            }
+            stats.distance_3d_m += d3
+        }
+        i += 1u64
+    }
+}
+
+/// Compute 2D/3D distance, elevation gain/loss, min/max elevation, bounding box,
+/// and timestamp duration across all segments of a `Track`.
+pub fn track_stats(track: Track) -> TrackStats {
+    let stats: TrackStats = TrackStats.empty()
+    stats.segment_count = track.segments.len()
+    let first_ts: Option<IsoTimestamp> = .None
+    let last_ts: Option<IsoTimestamp> = .None
+    for seg in track.segments {
+        accumulate_point_chain(seg.points.view_of(), mut stats, mut first_ts, mut last_ts)
+    }
+    if first_ts is .Some(t0) {
+        if last_ts is .Some(t1) {
+            stats.duration_secs = .Some(IsoTimestamp.diff_secs(t0, t1))
+        }
+    }
+    stats
+}
+
+/// Compute `TrackStats` for a single `TrackSegment`.
+pub fn segment_stats(seg: TrackSegment) -> TrackStats {
+    let stats: TrackStats = TrackStats.empty()
+    stats.segment_count = 1u64
+    let first_ts: Option<IsoTimestamp> = .None
+    let last_ts: Option<IsoTimestamp> = .None
+    accumulate_point_chain(seg.points.view_of(), mut stats, mut first_ts, mut last_ts)
+    if first_ts is .Some(t0) {
+        if last_ts is .Some(t1) {
+            stats.duration_secs = .Some(IsoTimestamp.diff_secs(t0, t1))
+        }
+    }
+    stats
+}
+
+/// Compute `TrackStats` for a GPX `Route`.
+pub fn route_stats(route: Route) -> TrackStats {
+    let stats: TrackStats = TrackStats.empty()
+    stats.segment_count = 1u64
+    let first_ts: Option<IsoTimestamp> = .None
+    let last_ts: Option<IsoTimestamp> = .None
+    accumulate_point_chain(route.points.view_of(), mut stats, mut first_ts, mut last_ts)
+    if first_ts is .Some(t0) {
+        if last_ts is .Some(t1) {
+            stats.duration_secs = .Some(IsoTimestamp.diff_secs(t0, t1))
+        }
+    }
+    stats
+}
+
+// --- Iterative Ramer-Douglas-Peucker Simplification ---
+
+/// Projected perpendicular distance in meters from point `(plat, plon)` to segment `A -> B`
+/// using a local tangent-plane equirectangular projection scaled by `cos(lat_mid)`.
+@inline
+priv fn perpendicular_distance_m(
+    plat: f64,
+    plon: f64,
+    alat: f64,
+    alon: f64,
+    blat: f64,
+    blon: f64,
+) -> f64 {
+    let cos_lat: f64 = std.f64.cos(((alat + blat) * 0.5) * DEG_TO_RAD)
+    let bx: f64 = (blon - alon) * DEG_TO_RAD * EARTH_MEAN_RADIUS_M * cos_lat
+    let by: f64 = (blat - alat) * DEG_TO_RAD * EARTH_MEAN_RADIUS_M
+    let px: f64 = (plon - alon) * DEG_TO_RAD * EARTH_MEAN_RADIUS_M * cos_lat
+    let py: f64 = (plat - alat) * DEG_TO_RAD * EARTH_MEAN_RADIUS_M
+    let len_sq: f64 = bx * bx + by * by
+    if len_sq <= 1.0e-18 {
+        return haversine_distance_m(alat, alon, plat, plon)
+    }
+    let t: f64 = std.f64.clamp((px * bx + py * by) / len_sq, 0.0, 1.0)
+    let dx: f64 = px - t * bx
+    let dy: f64 = py - t * by
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Simplify a polyline of `Coord` points using the iterative Ramer-Douglas-Peucker
+/// algorithm with tolerance `epsilon_m` in meters.
+pub fn simplify_rdp(points: [Coord], epsilon_m: f64) -> Vec<Coord> {
+    let n: u64 = points.len()
+    if n <= 2u64 || epsilon_m <= 0.0 {
+        let copy: Vec<Coord> = Vec.with_capacity<Coord>(n)
+        for pt in points {
+            copy.push(pt)
+        }
+        return copy
+    }
+
+    let keep: Vec<bool> = Vec.filled<bool>(n, false)
+    keep[0u64] = true
+    keep[n - 1u64] = true
+
+    let stack_lo: Vec<u64> = Vec.with_capacity<u64>(64u64)
+    let stack_hi: Vec<u64> = Vec.with_capacity<u64>(64u64)
+    stack_lo.push(0u64)
+    stack_hi.push(n - 1u64)
+
+    while !stack_lo.is_empty() {
+        let lo: u64 = stack_lo.pop() ?? 0u64
+        let hi: u64 = stack_hi.pop() ?? 0u64
+        if hi <= lo + 1u64 {
+            continue
+        }
+        let a: Coord = points[lo]
+        let b: Coord = points[hi]
+        let best_idx: u64 = lo
+        let best_dist: f64 = -1.0
+        let i: u64 = lo + 1u64
+        while i < hi {
+            let p: Coord = points[i]
+            let d: f64 = perpendicular_distance_m(p.lat, p.lon, a.lat, a.lon, b.lat, b.lon)
+            if d > best_dist {
+                best_dist = d
+                best_idx = i
+            }
+            i += 1u64
+        }
+        if best_dist > epsilon_m {
+            keep[best_idx] = true
+            stack_lo.push(lo)
+            stack_hi.push(best_idx)
+            stack_lo.push(best_idx)
+            stack_hi.push(hi)
+        }
+    }
+
+    let out: Vec<Coord> = Vec.new<Coord>()
+    let k: u64 = 0u64
+    while k < n {
+        if keep[k] {
+            out.push(points[k])
+        }
+        k += 1u64
+    }
+    out
+}
+
+/// Simplify a slice of `Waypoint`s in place via Ramer-Douglas-Peucker (`epsilon_m` meters),
+/// preserving all metadata on kept waypoints.
+pub fn simplify_waypoints_rdp(points: [Waypoint], epsilon_m: f64) -> Vec<Waypoint> {
+    let n: u64 = points.len()
+    if n <= 2u64 || epsilon_m <= 0.0 {
+        let copy: Vec<Waypoint> = Vec.with_capacity<Waypoint>(n)
+        for wp in points {
+            copy.push(wp.clone())
+        }
+        return copy
+    }
+
+    let keep: Vec<bool> = Vec.filled<bool>(n, false)
+    keep[0u64] = true
+    keep[n - 1u64] = true
+
+    let stack_lo: Vec<u64> = Vec.with_capacity<u64>(64u64)
+    let stack_hi: Vec<u64> = Vec.with_capacity<u64>(64u64)
+    stack_lo.push(0u64)
+    stack_hi.push(n - 1u64)
+
+    while !stack_lo.is_empty() {
+        let lo: u64 = stack_lo.pop() ?? 0u64
+        let hi: u64 = stack_hi.pop() ?? 0u64
+        if hi <= lo + 1u64 {
+            continue
+        }
+        let a: Waypoint = points[lo]
+        let b: Waypoint = points[hi]
+        let best_idx: u64 = lo
+        let best_dist: f64 = -1.0
+        let i: u64 = lo + 1u64
+        while i < hi {
+            let p: Waypoint = points[i]
+            let d: f64 = perpendicular_distance_m(p.lat, p.lon, a.lat, a.lon, b.lat, b.lon)
+            if d > best_dist {
+                best_dist = d
+                best_idx = i
+            }
+            i += 1u64
+        }
+        if best_dist > epsilon_m {
+            keep[best_idx] = true
+            stack_lo.push(lo)
+            stack_hi.push(best_idx)
+            stack_lo.push(best_idx)
+            stack_hi.push(hi)
+        }
+    }
+
+    let out: Vec<Waypoint> = Vec.new<Waypoint>()
+    let k: u64 = 0u64
+    while k < n {
+        if keep[k] {
+            out.push(points[k].clone())
+        }
+        k += 1u64
+    }
+    out
+}
+
+// --- Cross-Format Converters (`gpx_to_kml`, `tcx_to_gpx`, `kml_to_gpx`) ---
+
+/// Convert a `Gpx` document into an OGC KML 2.2 `KmlDocument`.
+/// Waypoints become `Point` placemarks (grouped in a `"Waypoints"` folder when tracks/routes also exist),
+/// single-segment tracks become `LineString` placemarks, multi-segment tracks become `MultiGeometry`
+/// placemarks, and routes become `LineString` placemarks.
+pub fn gpx_to_kml(gpx: Gpx) -> KmlDocument {
+    let doc: KmlDocument = KmlDocument.empty()
+    if gpx.metadata is .Some(meta) {
+        doc.name = meta.name.clone()
+        doc.description = meta.description.clone()
+    }
+
+    if !gpx.waypoints.is_empty() {
+        let wpt_folder: KmlFolder = KmlFolder.empty()
+        wpt_folder.name = .Some("Waypoints")
+        for wp in gpx.waypoints {
+            let pm: Placemark = Placemark.empty()
+            pm.name = wp.name.clone()
+            pm.description = wp.description.clone()
+            pm.geometry = .Some(.Point(KmlPoint {
+                coord: wp.coord(),
+                altitude_mode: if wp.elevation.is_some() { .Some(.Absolute) } else { .None },
+                extrude: false,
+            }))
+            wpt_folder.placemarks.push(move pm)
+        }
+        doc.folders.push(move wpt_folder)
+    }
+
+    for trk in gpx.tracks {
+        let pm: Placemark = Placemark.empty()
+        pm.name = trk.name.clone()
+        pm.description = trk.description.clone()
+        if trk.segments.len() == 1u64 {
+            let seg: TrackSegment = trk.segments[0u64]
+            let coords: Vec<Coord> = Vec.with_capacity<Coord>(seg.points.len())
+            for pt in seg.points {
+                coords.push(pt.coord())
+            }
+            if !coords.is_empty() {
+                pm.geometry = .Some(.LineString(KmlLineString {
+                    coords,
+                    altitude_mode: .None,
+                    extrude: false,
+                    tessellate: true,
+                }))
+            }
+        } else if trk.segments.len() > 1u64 {
+            let geoms: Vec<KmlGeometry> = Vec.with_capacity<KmlGeometry>(trk.segments.len())
+            for seg in trk.segments {
+                let coords: Vec<Coord> = Vec.with_capacity<Coord>(seg.points.len())
+                for pt in seg.points {
+                    coords.push(pt.coord())
+                }
+                if !coords.is_empty() {
+                    geoms.push(.LineString(KmlLineString {
+                        coords,
+                        altitude_mode: .None,
+                        extrude: false,
+                        tessellate: true,
+                    }))
+                }
+            }
+            if !geoms.is_empty() {
+                pm.geometry = .Some(.MultiGeometry(geoms))
+            }
+        }
+        doc.placemarks.push(move pm)
+    }
+
+    for rte in gpx.routes {
+        let pm: Placemark = Placemark.empty()
+        pm.name = rte.name.clone()
+        pm.description = rte.description.clone()
+        let coords: Vec<Coord> = Vec.with_capacity<Coord>(rte.points.len())
+        for pt in rte.points {
+            coords.push(pt.coord())
+        }
+        if !coords.is_empty() {
+            pm.geometry = .Some(.LineString(KmlLineString {
+                coords,
+                altitude_mode: .None,
+                extrude: false,
+                tessellate: true,
+            }))
+        }
+        doc.placemarks.push(move pm)
+    }
+
+    doc
+}
+
+/// Convert Garmin TCX activities into a GPX 1.1 document.
+/// Each `TcxActivity` becomes a `Track`, each `TcxLap` becomes a `TrackSegment`,
+/// and every trackpoint with valid `(lat, lon)` preserves elevation, UTC timestamp,
+/// heart rate, and cadence (`TrackPointExtension`).
+pub fn tcx_to_gpx(activities: [TcxActivity]) -> Gpx {
+    let gpx: Gpx = Gpx.new(.Gpx11)
+    gpx.creator = .Some("gpx_kml")
+    let first_time: Option<IsoTimestamp> = .None
+
+    for act in activities {
+        let trk: Track = Track.new()
+        trk.name = match act.id {
+            .Some(id_s) => .Some(id_s.clone()),
+            .None => .Some(act.sport.clone()),
+        }
+        trk.description = act.notes.clone()
+        trk.track_type = .Some(act.sport.clone())
+
+        for lap in act.laps {
+            if first_time.is_none() && lap.start_time.is_some() {
+                first_time = lap.start_time
+            }
+            let seg: TrackSegment = TrackSegment {
+                points: Vec.with_capacity<Waypoint>(lap.trackpoints.len()),
+            }
+            for tp in lap.trackpoints {
+                if tp.lat is .Some(la) {
+                    if tp.lon is .Some(lo) {
+                        if la >= -90.0 && la <= 90.0 && lo >= -180.0 && lo < 180.0 {
+                            let wp: Waypoint = Waypoint.new(la, lo)
+                            wp.elevation = tp.altitude_m
+                            wp.time = tp.time
+                            wp.heart_rate = tp.heart_rate_bpm
+                            wp.cadence = tp.cadence_rpm
+                            if first_time.is_none() && tp.time.is_some() {
+                                first_time = tp.time
+                            }
+                            seg.points.push(move wp)
+                        }
+                    }
+                }
+            }
+            if !seg.points.is_empty() {
+                trk.segments.push(move seg)
+            }
+        }
+        gpx.tracks.push(move trk)
+    }
+
+    if first_time is .Some(ts) {
+        let meta: Metadata = Metadata.empty()
+        meta.time = .Some(ts)
+        gpx.metadata = .Some(move meta)
+    }
+    gpx
+}
+
+/// Convert a `KmlGeometry` attached to a `Placemark` into GPX waypoints/tracks.
+priv fn collect_kml_geom_into_gpx(
+    geom: KmlGeometry,
+    name: Option<str>,
+    desc: Option<str>,
+    mut gpx: Gpx,
+) {
+    match geom {
+        .Point(pt) => {
+            if pt.coord.lon < 180.0 {
+                let wp: Waypoint = Waypoint.new(pt.coord.lat, pt.coord.lon)
+                wp.elevation = pt.coord.alt
+                wp.name = name.clone()
+                wp.description = desc.clone()
+                gpx.waypoints.push(move wp)
+            }
+        },
+        .LineString(ls) => {
+            let trk: Track = Track.new()
+            trk.name = name.clone()
+            trk.description = desc.clone()
+            let seg: TrackSegment = TrackSegment {
+                points: Vec.with_capacity<Waypoint>(ls.coords.len()),
+            }
+            for c in ls.coords {
+                if c.lon < 180.0 {
+                    let wp: Waypoint = Waypoint.new(c.lat, c.lon)
+                    wp.elevation = c.alt
+                    seg.points.push(move wp)
+                }
+            }
+            trk.segments.push(move seg)
+            gpx.tracks.push(move trk)
+        },
+        .Polygon(poly) => {
+            let trk: Track = Track.new()
+            trk.name = name.clone()
+            trk.description = desc.clone()
+            let seg: TrackSegment = TrackSegment {
+                points: Vec.with_capacity<Waypoint>(poly.outer_ring.len()),
+            }
+            for c in poly.outer_ring {
+                if c.lon < 180.0 {
+                    let wp: Waypoint = Waypoint.new(c.lat, c.lon)
+                    wp.elevation = c.alt
+                    seg.points.push(move wp)
+                }
+            }
+            trk.segments.push(move seg)
+            gpx.tracks.push(move trk)
+        },
+        .MultiGeometry(items) => {
+            for item in items {
+                collect_kml_geom_into_gpx(item, name, desc, mut gpx)
+            }
+        },
+    }
+}
+
+/// Recursively collect placemarks from a `KmlFolder` into `gpx`.
+priv fn collect_kml_folder_into_gpx(folder: KmlFolder, mut gpx: Gpx) {
+    for sub in folder.folders {
+        collect_kml_folder_into_gpx(sub, mut gpx)
+    }
+    for pm in folder.placemarks {
+        if pm.geometry is .Some(geom) {
+            collect_kml_geom_into_gpx(geom, pm.name, pm.description, mut gpx)
+        }
+    }
+}
+
+/// Convert an OGC KML 2.2 `KmlDocument` into a GPX 1.1 `Gpx` document.
+pub fn kml_to_gpx(doc: KmlDocument) -> Gpx {
+    let gpx: Gpx = Gpx.new(.Gpx11)
+    gpx.creator = .Some("gpx_kml")
+    if doc.name.is_some() || doc.description.is_some() {
+        let meta: Metadata = Metadata.empty()
+        meta.name = doc.name.clone()
+        meta.description = doc.description.clone()
+        gpx.metadata = .Some(move meta)
+    }
+    for folder in doc.folders {
+        collect_kml_folder_into_gpx(folder, mut gpx)
+    }
+    for pm in doc.placemarks {
+        if pm.geometry is .Some(geom) {
+            collect_kml_geom_into_gpx(geom, pm.name, pm.description, mut gpx)
+        }
+    }
+    gpx
+}

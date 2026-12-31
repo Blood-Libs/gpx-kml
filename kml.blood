@@ -1,0 +1,887 @@
+/// OGC KML 2.2 streaming pull parser and XML serializer supporting `KmlDocument`,
+/// nested `KmlFolder`, `Placemark`, `Point`, `LineString`, `Polygon` (outer + inner rings),
+/// `MultiGeometry`, and whitespace-delimited `lon,lat[,alt]` coordinate tuples.
+namespace gpx_kml
+
+/// KML `altitudeMode` enumeration (OGC KML 2.2 §9.20).
+@derive(Copy, Eq, Show)
+pub enum AltitudeMode {
+    /// Ignore altitude and clamp geometry to ground (`clampToGround`).
+    ClampToGround,
+    /// Measure altitude relative to local terrain (`relativeToGround`).
+    RelativeToGround,
+    /// Measure altitude relative to mean sea level (`absolute`).
+    Absolute,
+    /// Clamp altitude to sea floor (`clampToSeaFloor`).
+    ClampToSeaFloor,
+    /// Measure altitude relative to sea floor (`relativeToSeaFloor`).
+    RelativeToSeaFloor,
+}
+
+/// A KML `<Point>` geometry.
+@derive(Copy, Eq, Show)
+pub struct KmlPoint {
+    /// Geographic coordinate of the point.
+    pub coord: Coord,
+    /// Optional altitude interpretation mode.
+    pub altitude_mode: Option<AltitudeMode>,
+    /// Whether to connect point to ground (`<extrude>`).
+    pub extrude: bool,
+}
+
+/// A KML `<LineString>` geometry.
+@derive(Eq, Show)
+pub struct KmlLineString {
+    /// Ordered vertices along the line string.
+    pub coords: Vec<Coord>,
+    /// Optional altitude interpretation mode.
+    pub altitude_mode: Option<AltitudeMode>,
+    /// Whether to extrude line to ground (`<extrude>`).
+    pub extrude: bool,
+    /// Whether to tessellate line along terrain (`<tessellate>`).
+    pub tessellate: bool,
+}
+
+/// A KML `<Polygon>` geometry with outer boundary ring and zero or more inner hole rings.
+@derive(Eq, Show)
+pub struct KmlPolygon {
+    /// Exterior `<outerBoundaryIs><LinearRing>` coordinates.
+    pub outer_ring: Vec<Coord>,
+    /// Zero or more interior `<innerBoundaryIs><LinearRing>` cutout rings.
+    pub inner_rings: Vec<Vec<Coord>>,
+    /// Optional altitude interpretation mode.
+    pub altitude_mode: Option<AltitudeMode>,
+    /// Whether to extrude polygon to ground (`<extrude>`).
+    pub extrude: bool,
+    /// Whether to tessellate polygon along terrain (`<tessellate>`).
+    pub tessellate: bool,
+}
+
+/// KML feature geometry union (`Point`, `LineString`, `Polygon`, `MultiGeometry`).
+@derive(Eq, Show)
+pub enum KmlGeometry {
+    /// Single 2D/3D geographic point.
+    Point(KmlPoint),
+    /// Connected sequence of coordinates.
+    LineString(KmlLineString),
+    /// Polygon with outer ring and optional inner cutout rings.
+    Polygon(KmlPolygon),
+    /// Composite collection of child geometries.
+    MultiGeometry(Vec<KmlGeometry>),
+}
+
+/// A KML `<Placemark>` feature.
+@derive(Eq, Show)
+pub struct Placemark {
+    /// Optional XML `id` attribute.
+    pub id: Option<str>,
+    /// Placemark name (`<name>`).
+    pub name: Option<str>,
+    /// Placemark description (`<description>`).
+    pub description: Option<str>,
+    /// Style reference URI (`<styleUrl>`).
+    pub style_url: Option<str>,
+    /// Optional visibility flag (`<visibility>`).
+    pub visibility: Option<bool>,
+    /// Associated KML geometry, if present.
+    pub geometry: Option<KmlGeometry>,
+}
+
+/// Construct an empty `Placemark`.
+pub fn Placemark.empty() -> Placemark {
+    Placemark {
+        id: .None,
+        name: .None,
+        description: .None,
+        style_url: .None,
+        visibility: .None,
+        geometry: .None,
+    }
+}
+
+/// A KML `<Folder>` container holding nested folders and placemarks.
+@derive(Eq, Show)
+pub struct KmlFolder {
+    /// Optional XML `id` attribute.
+    pub id: Option<str>,
+    /// Folder name (`<name>`).
+    pub name: Option<str>,
+    /// Folder description (`<description>`).
+    pub description: Option<str>,
+    /// Nested subfolders (`<Folder>`).
+    pub folders: Vec<KmlFolder>,
+    /// Placemarks directly inside this folder (`<Placemark>`).
+    pub placemarks: Vec<Placemark>,
+}
+
+/// Construct an empty `KmlFolder`.
+pub fn KmlFolder.empty() -> KmlFolder {
+    KmlFolder {
+        id: .None,
+        name: .None,
+        description: .None,
+        folders: Vec.new<KmlFolder>(),
+        placemarks: Vec.new<Placemark>(),
+    }
+}
+
+/// Top-level OGC KML 2.2 document (`<kml>` / `<Document>`).
+@derive(Eq, Show)
+pub struct KmlDocument {
+    /// Optional XML `id` attribute on `<Document>`.
+    pub id: Option<str>,
+    /// Document name (`<name>`).
+    pub name: Option<str>,
+    /// Document description (`<description>`).
+    pub description: Option<str>,
+    /// Top-level folders (`<Folder>`).
+    pub folders: Vec<KmlFolder>,
+    /// Top-level placemarks (`<Placemark>`).
+    pub placemarks: Vec<Placemark>,
+}
+
+/// Construct an empty `KmlDocument`.
+pub fn KmlDocument.empty() -> KmlDocument {
+    KmlDocument {
+        id: .None,
+        name: .None,
+        description: .None,
+        folders: Vec.new<KmlFolder>(),
+        placemarks: Vec.new<Placemark>(),
+    }
+}
+
+// --- KML Coordinate Tuple Parser (`lon,lat[,alt] ...`) ---
+
+/// Parse whitespace-separated KML `<coordinates>` tuples (`lon,lat` or `lon,lat,alt`) from raw bytes.
+pub fn parse_kml_coordinates(bytes: [u8]) -> Vec<Coord> fails { GpxKmlError } {
+    parse_kml_coordinates_range(bytes, 0u64, bytes.len())?
+}
+
+/// Parse KML `<coordinates>` tuples from `src[start..end]`.
+priv fn parse_kml_coordinates_range(src: [u8], start: u64, end: u64) -> Vec<Coord> fails { GpxKmlError } {
+    let est: u64 = std.num.clamp((end - start) / 24u64, 4u64, 4096u64)
+    let out: Vec<Coord> = Vec.with_capacity<Coord>(est)
+    let p: u64 = start
+    while p < end {
+        while p < end && is_xml_ws(src[p]) {
+            p += 1u64
+        }
+        if p >= end {
+            break
+        }
+        let tok_start: u64 = p
+        while p < end && !is_xml_ws(src[p]) {
+            p += 1u64
+        }
+        let tok_end: u64 = p
+
+        // First comma separates lon and lat
+        let c1: u64 = std.bytes.find_byte(src, tok_start, tok_end, 44u8)
+        if c1 >= tok_end {
+            fail .InvalidGeometry { at: tok_start }
+        }
+        let lon: f64 = parse_f64_span(src, ByteSpan { start: tok_start, end: c1 })?
+
+        // Optional second comma separates lat and alt
+        let c2: u64 = std.bytes.find_byte(src, c1 + 1u64, tok_end, 44u8)
+        let lat: f64 = parse_f64_span(src, ByteSpan { start: c1 + 1u64, end: c2 })?
+
+        let alt_opt: Option<f64> = if c2 < tok_end {
+            // Reject a third comma
+            let c3: u64 = std.bytes.find_byte(src, c2 + 1u64, tok_end, 44u8)
+            if c3 < tok_end {
+                fail .InvalidGeometry { at: c3 }
+            }
+            if c2 + 1u64 == tok_end {
+                fail .InvalidGeometry { at: c2 }
+            }
+            .Some(parse_f64_span(src, ByteSpan { start: c2 + 1u64, end: tok_end })?)
+        } else {
+            .None
+        }
+
+        if lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 {
+            fail .CoordinateOutOfBounds { lat, lon }
+        }
+        out.push(Coord { lat, lon, alt: alt_opt })
+    }
+    out
+}
+
+/// Extract the optional `id` attribute from `tok`.
+priv fn read_id_attr(src: [u8], tok: TagToken) -> Option<str> fails { GpxKmlError } {
+    let ac: AttrCursor = attr_cursor_of(tok)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(src, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        if span_eq(src, aname, "id") {
+            return .Some(decode_xml_span_to_str(src, aval)?)
+        }
+    }
+    .None
+}
+
+/// Parse KML boolean element (`"1"` / `"true"` -> `true`, `"0"` / `"false"` -> `false`).
+priv fn read_kml_bool(src: [u8], mut cur: XmlCursor, tok: TagToken) -> bool fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    match fast {
+        .Some(sp) => {
+            let t: ByteSpan = trim_span(src, sp)
+            if span_eq(src, t, "1") || span_eq(src, t, "true") {
+                true
+            } else if span_eq(src, t, "0") || span_eq(src, t, "false") {
+                false
+            } else {
+                fail .InvalidNumber { at: t.start }
+            }
+        },
+        .None => {
+            let s: str = read_leaf_text_slow(src, mut cur, tok)?.trim()
+            if s == "1" || s == "true" {
+                true
+            } else if s == "0" || s == "false" {
+                false
+            } else {
+                fail .InvalidNumber { at: tok.tag_at }
+            }
+        },
+    }
+}
+
+/// Parse `<altitudeMode>`.
+priv fn read_altitude_mode(src: [u8], mut cur: XmlCursor, tok: TagToken) -> AltitudeMode fails { GpxKmlError } {
+    let s: str = read_leaf_str(src, mut cur, tok, false)?.trim()
+    if s == "clampToGround" {
+        .ClampToGround
+    } else if s == "relativeToGround" {
+        .RelativeToGround
+    } else if s == "absolute" {
+        .Absolute
+    } else if s == "clampToSeaFloor" {
+        .ClampToSeaFloor
+    } else if s == "relativeToSeaFloor" {
+        .RelativeToSeaFloor
+    } else {
+        fail .InvalidGeometry { at: tok.tag_at }
+    }
+}
+
+/// Read `<coordinates>...</coordinates>` directly into `Vec<Coord>`.
+priv fn read_coordinates_element(src: [u8], mut cur: XmlCursor, tok: TagToken) -> Vec<Coord> fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    match fast {
+        .Some(sp) => parse_kml_coordinates_range(src, sp.start, sp.end)?,
+        .None => {
+            let s: str = read_leaf_text_slow(src, mut cur, tok)?
+            parse_kml_coordinates(s)?
+        },
+    }
+}
+
+/// Parse `<Point>`.
+priv fn parse_kml_point(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> KmlPoint fails { GpxKmlError } {
+    if tok.self_closing {
+        fail .InvalidGeometry { at: tok.tag_at }
+    }
+    let coord_opt: Option<Coord> = .None
+    let alt_mode: Option<AltitudeMode> = .None
+    let extrude: bool = false
+
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                let .Some(coord) = coord_opt else {
+                    fail .InvalidGeometry { at: tok.tag_at }
+                }
+                return KmlPoint { coord, altitude_mode: alt_mode, extrude }
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "coordinates") {
+                    let coords: Vec<Coord> = read_coordinates_element(src, mut cur, child)?
+                    if coords.len() != 1u64 {
+                        fail .InvalidGeometry { at: child.tag_at }
+                    }
+                    coord_opt = .Some(coords[0u64])
+                } else if span_eq(src, ln, "extrude") {
+                    extrude = read_kml_bool(src, mut cur, child)?
+                } else if span_eq(src, ln, "altitudeMode") {
+                    alt_mode = .Some(read_altitude_mode(src, mut cur, child)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<LineString>`.
+priv fn parse_kml_linestring(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> KmlLineString fails { GpxKmlError } {
+    if tok.self_closing {
+        fail .InvalidGeometry { at: tok.tag_at }
+    }
+    let coords: Vec<Coord> = Vec.new<Coord>()
+    let has_coords: bool = false
+    let alt_mode: Option<AltitudeMode> = .None
+    let extrude: bool = false
+    let tessellate: bool = false
+
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                if !has_coords || coords.is_empty() {
+                    fail .InvalidGeometry { at: tok.tag_at }
+                }
+                return KmlLineString { coords, altitude_mode: alt_mode, extrude, tessellate }
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "coordinates") {
+                    coords = read_coordinates_element(src, mut cur, child)?
+                    has_coords = true
+                } else if span_eq(src, ln, "extrude") {
+                    extrude = read_kml_bool(src, mut cur, child)?
+                } else if span_eq(src, ln, "tessellate") {
+                    tessellate = read_kml_bool(src, mut cur, child)?
+                } else if span_eq(src, ln, "altitudeMode") {
+                    alt_mode = .Some(read_altitude_mode(src, mut cur, child)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<LinearRing>` inside `<outerBoundaryIs>` or `<innerBoundaryIs>`.
+priv fn parse_kml_linear_ring(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> Vec<Coord> fails { GpxKmlError } {
+    if tok.self_closing {
+        fail .InvalidGeometry { at: tok.tag_at }
+    }
+    let coords: Vec<Coord> = Vec.new<Coord>()
+    let has_coords: bool = false
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                if !has_coords || coords.is_empty() {
+                    fail .InvalidGeometry { at: tok.tag_at }
+                }
+                return coords
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "coordinates") {
+                    coords = read_coordinates_element(src, mut cur, child)?
+                    has_coords = true
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<outerBoundaryIs>` or `<innerBoundaryIs>` wrapper around `<LinearRing>`.
+priv fn parse_kml_boundary(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> Vec<Coord> fails { GpxKmlError } {
+    if tok.self_closing {
+        fail .InvalidGeometry { at: tok.tag_at }
+    }
+    let ring: Vec<Coord> = Vec.new<Coord>()
+    let found: bool = false
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                if !found {
+                    fail .InvalidGeometry { at: tok.tag_at }
+                }
+                return ring
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "LinearRing") {
+                    ring = parse_kml_linear_ring(src, mut cur, child, depth + 1u64)?
+                    found = true
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Polygon>`.
+priv fn parse_kml_polygon(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> KmlPolygon fails { GpxKmlError } {
+    if tok.self_closing {
+        fail .InvalidGeometry { at: tok.tag_at }
+    }
+    let outer_ring: Vec<Coord> = Vec.new<Coord>()
+    let has_outer: bool = false
+    let inner_rings: Vec<Vec<Coord>> = Vec.new<Vec<Coord>>()
+    let alt_mode: Option<AltitudeMode> = .None
+    let extrude: bool = false
+    let tessellate: bool = false
+
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                if !has_outer {
+                    fail .InvalidGeometry { at: tok.tag_at }
+                }
+                return KmlPolygon { outer_ring, inner_rings, altitude_mode: alt_mode, extrude, tessellate }
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "outerBoundaryIs") {
+                    outer_ring = parse_kml_boundary(src, mut cur, child, depth + 1u64)?
+                    has_outer = true
+                } else if span_eq(src, ln, "innerBoundaryIs") {
+                    inner_rings.push(parse_kml_boundary(src, mut cur, child, depth + 1u64)?)
+                } else if span_eq(src, ln, "extrude") {
+                    extrude = read_kml_bool(src, mut cur, child)?
+                } else if span_eq(src, ln, "tessellate") {
+                    tessellate = read_kml_bool(src, mut cur, child)?
+                } else if span_eq(src, ln, "altitudeMode") {
+                    alt_mode = .Some(read_altitude_mode(src, mut cur, child)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<MultiGeometry>`.
+priv fn parse_kml_multigeometry(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> Vec<KmlGeometry> fails { GpxKmlError } {
+    if depth >= MAX_XML_DEPTH {
+        fail .NestingLimitExceeded { at: tok.tag_at }
+    }
+    let geoms: Vec<KmlGeometry> = Vec.new<KmlGeometry>()
+    if tok.self_closing {
+        return geoms
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return geoms
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "Point") {
+                    geoms.push(.Point(parse_kml_point(src, mut cur, child, depth + 1u64)?))
+                } else if span_eq(src, ln, "LineString") {
+                    geoms.push(.LineString(parse_kml_linestring(src, mut cur, child, depth + 1u64)?))
+                } else if span_eq(src, ln, "Polygon") {
+                    geoms.push(.Polygon(parse_kml_polygon(src, mut cur, child, depth + 1u64)?))
+                } else if span_eq(src, ln, "MultiGeometry") {
+                    geoms.push(.MultiGeometry(parse_kml_multigeometry(src, mut cur, child, depth + 1u64)?))
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Placemark>`.
+priv fn parse_kml_placemark(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> Placemark fails { GpxKmlError } {
+    let pm: Placemark = Placemark.empty()
+    pm.id = read_id_attr(src, tok)?
+    if tok.self_closing {
+        return pm
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return pm
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "name") {
+                    pm.name = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "description") {
+                    pm.description = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "styleUrl") {
+                    pm.style_url = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "visibility") {
+                    pm.visibility = .Some(read_kml_bool(src, mut cur, child)?)
+                } else if span_eq(src, ln, "Point") {
+                    pm.geometry = .Some(.Point(parse_kml_point(src, mut cur, child, depth + 1u64)?))
+                } else if span_eq(src, ln, "LineString") {
+                    pm.geometry = .Some(.LineString(parse_kml_linestring(src, mut cur, child, depth + 1u64)?))
+                } else if span_eq(src, ln, "Polygon") {
+                    pm.geometry = .Some(.Polygon(parse_kml_polygon(src, mut cur, child, depth + 1u64)?))
+                } else if span_eq(src, ln, "MultiGeometry") {
+                    pm.geometry = .Some(.MultiGeometry(parse_kml_multigeometry(src, mut cur, child, depth + 1u64)?))
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Folder>`.
+priv fn parse_kml_folder(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> KmlFolder fails { GpxKmlError } {
+    if depth >= MAX_XML_DEPTH {
+        fail .NestingLimitExceeded { at: tok.tag_at }
+    }
+    let folder: KmlFolder = KmlFolder.empty()
+    folder.id = read_id_attr(src, tok)?
+    if tok.self_closing {
+        return folder
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return folder
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "name") {
+                    folder.name = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "description") {
+                    folder.description = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "Folder") {
+                    folder.folders.push(parse_kml_folder(src, mut cur, child, depth + 1u64)?)
+                } else if span_eq(src, ln, "Placemark") {
+                    folder.placemarks.push(parse_kml_placemark(src, mut cur, child, depth + 1u64)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Document>` inside `<kml>`.
+priv fn parse_kml_document_el(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> KmlDocument fails { GpxKmlError } {
+    let doc: KmlDocument = KmlDocument.empty()
+    doc.id = read_id_attr(src, tok)?
+    if tok.self_closing {
+        return doc
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return doc
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "name") {
+                    doc.name = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "description") {
+                    doc.description = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "Folder") {
+                    doc.folders.push(parse_kml_folder(src, mut cur, child, depth + 1u64)?)
+                } else if span_eq(src, ln, "Placemark") {
+                    doc.placemarks.push(parse_kml_placemark(src, mut cur, child, depth + 1u64)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse an OGC KML 2.2 document from raw UTF-8 bytes.
+/// Accepts `<kml><Document>...</Document></kml>`, `<kml><Folder>...</Folder></kml>`,
+/// or `<kml><Placemark>...</Placemark></kml>`.
+pub fn parse_kml(bytes: [u8]) -> KmlDocument fails { GpxKmlError } {
+    let cur: XmlCursor = xml_init_cursor(bytes)?
+    let root: TagToken = next_tag(bytes, mut cur, false)?
+    if root.kind != .Start || !span_eq(bytes, root.local_name, "kml") {
+        fail .InvalidRootElement { at: root.tag_at }
+    }
+    let doc: KmlDocument = KmlDocument.empty()
+    if root.self_closing {
+        return doc
+    }
+    while true {
+        let child: TagToken = next_tag(bytes, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(bytes, child.full_name, root.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return doc
+            },
+            .Eof => fail .UnexpectedEof { at: root.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(bytes, ln, "Document") {
+                    doc = parse_kml_document_el(bytes, mut cur, child, 2u64)?
+                } else if span_eq(bytes, ln, "Folder") {
+                    doc.folders.push(parse_kml_folder(bytes, mut cur, child, 2u64)?)
+                } else if span_eq(bytes, ln, "Placemark") {
+                    doc.placemarks.push(parse_kml_placemark(bytes, mut cur, child, 2u64)?)
+                } else {
+                    skip_element_subtree(bytes, mut cur, child, 2u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: root.tag_at }
+}
+
+/// Parse an OGC KML 2.2 document from a UTF-8 `str`.
+pub fn parse_kml_str(s: str) -> KmlDocument fails { GpxKmlError } {
+    parse_kml(s)?
+}
+
+// --- OGC KML 2.2 Serializer ---
+
+/// Append a single `lon,lat[,alt]` KML coordinate tuple into `out`.
+priv fn push_kml_coord(mut out: std.bytes.Bytes, c: Coord) {
+    push_f64_bytes(mut out, c.lon)
+    out.push_byte(44u8)
+    push_f64_bytes(mut out, c.lat)
+    if c.alt is .Some(a) {
+        out.push_byte(44u8)
+        push_f64_bytes(mut out, a)
+    }
+}
+
+/// Append `<coordinates>lon,lat[,alt] ...</coordinates>\n`.
+priv fn push_kml_coords_tag(mut out: std.bytes.Bytes, indent: str, coords: [Coord]) {
+    out.push_str(indent)
+    out.push_str("<coordinates>")
+    let i: u64 = 0u64
+    let n: u64 = coords.len()
+    while i < n {
+        if i > 0u64 {
+            out.push_byte(32u8)
+        }
+        push_kml_coord(mut out, coords[i])
+        i += 1u64
+    }
+    out.push_str("</coordinates>\n")
+}
+
+/// Append `<altitudeMode>...</altitudeMode>\n` if `.Some`.
+priv fn push_altitude_mode(mut out: std.bytes.Bytes, indent: str, opt: Option<AltitudeMode>) {
+    if opt is .Some(mode) {
+        out.push_str(indent)
+        out.push_str("<altitudeMode>")
+        match mode {
+            .ClampToGround => out.push_str("clampToGround"),
+            .RelativeToGround => out.push_str("relativeToGround"),
+            .Absolute => out.push_str("absolute"),
+            .ClampToSeaFloor => out.push_str("clampToSeaFloor"),
+            .RelativeToSeaFloor => out.push_str("relativeToSeaFloor"),
+        }
+        out.push_str("</altitudeMode>\n")
+    }
+}
+
+/// Serialize a `KmlGeometry` into `out`.
+priv fn push_kml_geometry(mut out: std.bytes.Bytes, indent: str, geom: KmlGeometry) {
+    let inner: str = "${indent}  "
+    match geom {
+        .Point(pt) => {
+            out.push_str(indent)
+            out.push_str("<Point>\n")
+            if pt.extrude {
+                out.push_str(inner)
+                out.push_str("<extrude>1</extrude>\n")
+            }
+            push_altitude_mode(mut out, inner, pt.altitude_mode)
+            out.push_str(inner)
+            out.push_str("<coordinates>")
+            push_kml_coord(mut out, pt.coord)
+            out.push_str("</coordinates>\n")
+            out.push_str(indent)
+            out.push_str("</Point>\n")
+        },
+        .LineString(ls) => {
+            out.push_str(indent)
+            out.push_str("<LineString>\n")
+            if ls.extrude {
+                out.push_str(inner)
+                out.push_str("<extrude>1</extrude>\n")
+            }
+            if ls.tessellate {
+                out.push_str(inner)
+                out.push_str("<tessellate>1</tessellate>\n")
+            }
+            push_altitude_mode(mut out, inner, ls.altitude_mode)
+            push_kml_coords_tag(mut out, inner, ls.coords.view_of())
+            out.push_str(indent)
+            out.push_str("</LineString>\n")
+        },
+        .Polygon(poly) => {
+            out.push_str(indent)
+            out.push_str("<Polygon>\n")
+            if poly.extrude {
+                out.push_str(inner)
+                out.push_str("<extrude>1</extrude>\n")
+            }
+            if poly.tessellate {
+                out.push_str(inner)
+                out.push_str("<tessellate>1</tessellate>\n")
+            }
+            push_altitude_mode(mut out, inner, poly.altitude_mode)
+            out.push_str(inner)
+            out.push_str("<outerBoundaryIs>\n")
+            out.push_str(inner)
+            out.push_str("  <LinearRing>\n")
+            push_kml_coords_tag(mut out, "${inner}    ", poly.outer_ring.view_of())
+            out.push_str(inner)
+            out.push_str("  </LinearRing>\n")
+            out.push_str(inner)
+            out.push_str("</outerBoundaryIs>\n")
+            for ring in poly.inner_rings {
+                out.push_str(inner)
+                out.push_str("<innerBoundaryIs>\n")
+                out.push_str(inner)
+                out.push_str("  <LinearRing>\n")
+                push_kml_coords_tag(mut out, "${inner}    ", ring.view_of())
+                out.push_str(inner)
+                out.push_str("  </LinearRing>\n")
+                out.push_str(inner)
+                out.push_str("</innerBoundaryIs>\n")
+            }
+            out.push_str(indent)
+            out.push_str("</Polygon>\n")
+        },
+        .MultiGeometry(items) => {
+            out.push_str(indent)
+            out.push_str("<MultiGeometry>\n")
+            for item in items {
+                push_kml_geometry(mut out, inner, item)
+            }
+            out.push_str(indent)
+            out.push_str("</MultiGeometry>\n")
+        },
+    }
+}
+
+/// Serialize a `Placemark` into `out`.
+priv fn push_kml_placemark(mut out: std.bytes.Bytes, indent: str, pm: Placemark) {
+    out.push_str(indent)
+    out.push_str("<Placemark")
+    if pm.id is .Some(id_val) {
+        out.push_str(" id=\"")
+        push_xml_escaped(mut out, id_val)
+        out.push_byte(34u8)
+    }
+    out.push_str(">\n")
+    let inner: str = "${indent}  "
+    push_opt_tag_str(mut out, inner, "name", pm.name)
+    push_opt_tag_str(mut out, inner, "description", pm.description)
+    push_opt_tag_str(mut out, inner, "styleUrl", pm.style_url)
+    if pm.visibility is .Some(vis) {
+        out.push_str(inner)
+        out.push_str(if vis { "<visibility>1</visibility>\n" } else { "<visibility>0</visibility>\n" })
+    }
+    if pm.geometry is .Some(geom) {
+        push_kml_geometry(mut out, inner, geom)
+    }
+    out.push_str(indent)
+    out.push_str("</Placemark>\n")
+}
+
+/// Serialize a `KmlFolder` recursively into `out`.
+priv fn push_kml_folder(mut out: std.bytes.Bytes, indent: str, folder: KmlFolder) {
+    out.push_str(indent)
+    out.push_str("<Folder")
+    if folder.id is .Some(id_val) {
+        out.push_str(" id=\"")
+        push_xml_escaped(mut out, id_val)
+        out.push_byte(34u8)
+    }
+    out.push_str(">\n")
+    let inner: str = "${indent}  "
+    push_opt_tag_str(mut out, inner, "name", folder.name)
+    push_opt_tag_str(mut out, inner, "description", folder.description)
+    for sub in folder.folders {
+        push_kml_folder(mut out, inner, sub)
+    }
+    for pm in folder.placemarks {
+        push_kml_placemark(mut out, inner, pm)
+    }
+    out.push_str(indent)
+    out.push_str("</Folder>\n")
+}
+
+/// Serialize a `KmlDocument` into `out` as OGC KML 2.2 XML.
+pub fn write_kml_into(doc: KmlDocument, mut out: std.bytes.Bytes) {
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    out.push_str("<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n")
+    out.push_str("  <Document")
+    if doc.id is .Some(id_val) {
+        out.push_str(" id=\"")
+        push_xml_escaped(mut out, id_val)
+        out.push_byte(34u8)
+    }
+    out.push_str(">\n")
+    push_opt_tag_str(mut out, "    ", "name", doc.name)
+    push_opt_tag_str(mut out, "    ", "description", doc.description)
+    for folder in doc.folders {
+        push_kml_folder(mut out, "    ", folder)
+    }
+    for pm in doc.placemarks {
+        push_kml_placemark(mut out, "    ", pm)
+    }
+    out.push_str("  </Document>\n")
+    out.push_str("</kml>\n")
+}
+
+/// Serialize a `KmlDocument` into an owned UTF-8 OGC KML 2.2 XML `str`.
+pub fn write_kml(doc: KmlDocument) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
+    write_kml_into(doc, mut out)
+    out.into_str() ?? ""
+}

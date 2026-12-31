@@ -1,0 +1,441 @@
+/// Core shared geospatial primitives: `Coord`, `Bounds`, and zero-allocation
+/// UTC `IsoTimestamp` (ISO-8601 / RFC 3339 parser and formatter).
+namespace gpx_kml
+
+/// A 2D or 3D WGS84 geographic coordinate.
+@derive(Copy, Eq, Show)
+pub struct Coord {
+    /// Geodetic latitude in decimal degrees (`[-90.0, 90.0]`, positive North).
+    pub lat: f64,
+    /// Geodetic longitude in decimal degrees (`[-180.0, 180.0]`, positive East).
+    pub lon: f64,
+    /// Optional altitude/elevation in meters above sea level / WGS84 datum.
+    pub alt: Option<f64>,
+}
+
+/// Construct a 2D `Coord` without altitude.
+@inline
+pub fn Coord.new(lat: f64, lon: f64) -> Coord {
+    Coord { lat, lon, alt: .None }
+}
+
+/// Construct a 3D `Coord` with altitude in meters.
+@inline
+pub fn Coord.with_alt(lat: f64, lon: f64, alt: f64) -> Coord {
+    Coord { lat, lon, alt: .Some(alt) }
+}
+
+/// Return `true` if `lat` is finite in `[-90.0, 90.0]` and `lon` is finite in `[-180.0, 180.0]`.
+@inline
+pub fn Coord.is_valid(c: Coord) -> bool {
+    let ok_alt: bool = match c.alt {
+        .Some(a) => a.is_finite(),
+        .None => true,
+    }
+    ok_alt
+        && c.lat.is_finite()
+        && c.lon.is_finite()
+        && c.lat >= -90.0
+        && c.lat <= 90.0
+        && c.lon >= -180.0
+        && c.lon <= 180.0
+}
+
+/// A geographic latitude/longitude bounding box (`min_lat <= max_lat`, `min_lon <= max_lon`).
+@derive(Copy, Eq, Show)
+pub struct Bounds {
+    /// Southernmost latitude in decimal degrees.
+    pub min_lat: f64,
+    /// Westernmost longitude in decimal degrees.
+    pub min_lon: f64,
+    /// Northernmost latitude in decimal degrees.
+    pub max_lat: f64,
+    /// Easternmost longitude in decimal degrees.
+    pub max_lon: f64,
+}
+
+/// Construct a `Bounds` directly.
+@inline
+pub fn Bounds.new(min_lat: f64, min_lon: f64, max_lat: f64, max_lon: f64) -> Bounds {
+    Bounds { min_lat, min_lon, max_lat, max_lon }
+}
+
+/// Construct a `Bounds` from a single point.
+@inline
+pub fn Bounds.from_point(lat: f64, lon: f64) -> Bounds {
+    Bounds { min_lat: lat, min_lon: lon, max_lat: lat, max_lon: lon }
+}
+
+/// Return `true` when all four edges are finite and `min_lat <= max_lat && min_lon <= max_lon`.
+@inline
+pub fn Bounds.is_valid(b: Bounds) -> bool {
+    b.min_lat.is_finite()
+        && b.min_lon.is_finite()
+        && b.max_lat.is_finite()
+        && b.max_lon.is_finite()
+        && b.min_lat <= b.max_lat
+        && b.min_lon <= b.max_lon
+}
+
+/// Construct a validated `Bounds`, failing `InvalidBounds` if inverted or non-finite.
+@inline
+pub fn Bounds.validated(min_lat: f64, min_lon: f64, max_lat: f64, max_lon: f64, at: u64) -> Bounds fails { GpxKmlError } {
+    let b: Bounds = Bounds { min_lat, min_lon, max_lat, max_lon }
+    if !b.is_valid() {
+        fail .InvalidBounds { at }
+    }
+    b
+}
+
+/// Return `true` if `(lat, lon)` lies inside `b` (inclusive on all four edges).
+@inline
+pub fn Bounds.contains(b: Bounds, lat: f64, lon: f64) -> bool {
+    lat >= b.min_lat && lat <= b.max_lat && lon >= b.min_lon && lon <= b.max_lon
+}
+
+/// Return a new `Bounds` expanded to include `(lat, lon)`.
+@inline
+pub fn Bounds.extend(b: Bounds, lat: f64, lon: f64) -> Bounds {
+    Bounds {
+        min_lat: if lat < b.min_lat { lat } else { b.min_lat },
+        min_lon: if lon < b.min_lon { lon } else { b.min_lon },
+        max_lat: if lat > b.max_lat { lat } else { b.max_lat },
+        max_lon: if lon > b.max_lon { lon } else { b.max_lon },
+    }
+}
+
+/// UTC instant parsed from an ISO-8601 / `xsd:dateTime` timestamp (zero heap allocation).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct IsoTimestamp {
+    /// Whole seconds since `1970-01-01T00:00:00Z` (may be negative for pre-1970 dates).
+    pub unix_secs: i64,
+    /// Sub-second nanoseconds in `0..1_000_000_000`.
+    pub nanos: u32,
+}
+
+/// Construct an `IsoTimestamp` from Unix epoch seconds and nanoseconds.
+@inline
+pub fn IsoTimestamp.new(unix_secs: i64, nanos: u32) -> IsoTimestamp {
+    IsoTimestamp { unix_secs, nanos }
+}
+
+/// Return `true` when `year` is a Gregorian leap year.
+@inline
+priv fn is_leap_year_u64(year: u64) -> bool {
+    (year % 4u64 == 0u64) && ((year % 100u64 != 0u64) || (year % 400u64 == 0u64))
+}
+
+/// Days in `month` (`1..=12`) of `year`.
+@inline
+priv fn days_in_month_u64(year: u64, month: u64) -> u64 {
+    if month == 2u64 {
+        if is_leap_year_u64(year) { 29u64 } else { 28u64 }
+    } else if month == 4u64 || month == 6u64 || month == 9u64 || month == 11u64 {
+        30u64
+    } else {
+        31u64
+    }
+}
+
+/// Howard Hinnant / Neri-Schneider civil-to-days conversion for `0 <= year <= 9999` (days since 1970-01-01).
+@inline
+@overflow(wrap)
+priv fn days_from_civil_ymd(year: u64, month: u64, day: u64) -> i64 {
+    let jan_feb: u64 = if month <= 2u64 { 1u64 } else { 0u64 }
+    let y: i64 = year.to_i64() - jan_feb.to_i64()
+    let era: i64 = if y >= 0i64 { y / 400i64 } else { (y - 399i64) / 400i64 }
+    let yoe: u64 = (y - era * 400i64).to_u64()
+    let mp: u64 = if month > 2u64 { month - 3u64 } else { month + 9u64 }
+    let doy: u64 = (153u64 * mp + 2u64) / 5u64 + day - 1u64
+    let doe: u64 = yoe * 365u64 + yoe / 4u64 - yoe / 100u64 + doy
+    era * 146097i64 + doe.to_i64() - 719468i64
+}
+
+/// Inverse civil date `(year, month, day)` from days since `1970-01-01`.
+@inline
+@overflow(wrap)
+priv fn civil_from_days_ymd(z_in: i64) -> (i64, u64, u64) {
+    let z: i64 = z_in + 719468i64
+    let era: i64 = if z >= 0i64 { z / 146097i64 } else { (z - 146096i64) / 146097i64 }
+    let doe: u64 = (z - era * 146097i64).to_u64()
+    let yoe: u64 = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let y: i64 = yoe.to_i64() + era * 400i64
+    let doy: u64 = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp: u64 = (5u64 * doy + 2u64) / 153u64
+    let d: u64 = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let m: u64 = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let y_adj: i64 = if m <= 2u64 { y + 1i64 } else { y }
+    (y_adj, m, d)
+}
+
+/// Construct a validated UTC `IsoTimestamp` from calendar date and time components.
+pub fn IsoTimestamp.from_ymd_hms(
+    year: u64,
+    month: u64,
+    day: u64,
+    hour: u64,
+    minute: u64,
+    second: u64,
+    nanos: u32,
+) -> IsoTimestamp fails { GpxKmlError } {
+    if year > 9999u64
+        || month < 1u64
+        || month > 12u64
+        || day < 1u64
+        || day > days_in_month_u64(year, month)
+        || hour > 23u64
+        || minute > 59u64
+        || second > 59u64
+        || nanos >= 1_000_000_000u32
+    {
+        fail .InvalidTimestamp { at: 0u64 }
+    }
+    let days: i64 = days_from_civil_ymd(year, month, day)
+    let secs: i64 = days * 86_400i64 + (hour * 3600u64 + minute * 60u64 + second).to_i64()
+    IsoTimestamp { unix_secs: secs, nanos }
+}
+
+/// Parse two ASCII decimal digits at `data[pos..pos+2]`.
+@inline
+@overflow(wrap)
+priv fn parse_2digits(data: [u8], pos: u64, base_at: u64) -> u64 fails { GpxKmlError } {
+    let d0: u8 = data[pos] - 48u8
+    let d1: u8 = data[pos + 1u64] - 48u8
+    if d0 > 9u8 || d1 > 9u8 {
+        fail .InvalidTimestamp { at: base_at + pos }
+    }
+    d0.to_u64() * 10u64 + d1.to_u64()
+}
+
+/// Parse four ASCII decimal digits at `data[pos..pos+4]`.
+@inline
+@overflow(wrap)
+priv fn parse_4digits(data: [u8], pos: u64, base_at: u64) -> u64 fails { GpxKmlError } {
+    let d0: u8 = data[pos] - 48u8
+    let d1: u8 = data[pos + 1u64] - 48u8
+    let d2: u8 = data[pos + 2u64] - 48u8
+    let d3: u8 = data[pos + 3u64] - 48u8
+    if d0 > 9u8 || d1 > 9u8 || d2 > 9u8 || d3 > 9u8 {
+        fail .InvalidTimestamp { at: base_at + pos }
+    }
+    d0.to_u64() * 1000u64 + d1.to_u64() * 100u64 + d2.to_u64() * 10u64 + d3.to_u64()
+}
+
+/// Zero-allocation ISO-8601 / `xsd:dateTime` parser over raw UTF-8 bytes, normalized to UTC.
+/// Accepts `YYYY-MM-DDThh:mm[:ss[.frac]][Z|(+|-)hh:mm|(+|-)hhmm|(+|-)hh]` (and space separator `' '`).
+/// Matches `georust/gpx` validation rules (4-digit non-negative year, valid calendar date and time).
+@inline
+@overflow(wrap)
+pub fn parse_iso_timestamp_at(data: [u8], base_at: u64) -> IsoTimestamp fails { GpxKmlError } {
+    let n: u64 = data.len()
+    // Trim leading/trailing ASCII whitespace
+    let s: u64 = 0u64
+    while s < n && (data[s] == 32u8 || data[s] == 9u8 || data[s] == 10u8 || data[s] == 13u8) {
+        s += 1u64
+    }
+    let e: u64 = n
+    while e > s && (data[e - 1u64] == 32u8 || data[e - 1u64] == 9u8 || data[e - 1u64] == 10u8 || data[e - 1u64] == 13u8) {
+        e -= 1u64
+    }
+    let len: u64 = e - s
+    // Minimum valid: "YYYY-MM-DDThh:mm" = 16 bytes
+    if len < 16u64 {
+        fail .InvalidTimestamp { at: base_at + s }
+    }
+    // Check separators: '-', '-', ('T'|'t'|' '), ':'
+    let sep_t: u8 = data[s + 10u64]
+    if data[s + 4u64] != 45u8
+        || data[s + 7u64] != 45u8
+        || (sep_t != 84u8 && sep_t != 116u8 && sep_t != 32u8)
+        || data[s + 13u64] != 58u8
+    {
+        fail .InvalidTimestamp { at: base_at + s }
+    }
+    let year: u64 = parse_4digits(data, s, base_at)?
+    let month: u64 = parse_2digits(data, s + 5u64, base_at)?
+    let day: u64 = parse_2digits(data, s + 8u64, base_at)?
+    if month < 1u64 || month > 12u64 || day < 1u64 || day > days_in_month_u64(year, month) {
+        fail .InvalidTimestamp { at: base_at + s }
+    }
+    let hour: u64 = parse_2digits(data, s + 11u64, base_at)?
+    let minute: u64 = parse_2digits(data, s + 14u64, base_at)?
+    if hour > 23u64 || minute > 59u64 {
+        fail .InvalidTimestamp { at: base_at + s + 11u64 }
+    }
+
+    let pos: u64 = s + 16u64
+    let second: u64 = 0u64
+    let nanos: u32 = 0u32
+
+    // Optional ":ss"
+    if pos < e && data[pos] == 58u8 {
+        if pos + 3u64 > e {
+            fail .InvalidTimestamp { at: base_at + pos }
+        }
+        second = parse_2digits(data, pos + 1u64, base_at)?
+        if second > 59u64 {
+            fail .InvalidTimestamp { at: base_at + pos + 1u64 }
+        }
+        pos += 3u64
+
+        // Optional fractional seconds ".digits" (or ",digits")
+        if pos < e && (data[pos] == 46u8 || data[pos] == 44u8) {
+            pos += 1u64
+            let frac_start: u64 = pos
+            let acc: u64 = 0u64
+            let scale: u64 = 100_000_000u64
+            while pos < e {
+                let d: u8 = data[pos] - 48u8
+                if d > 9u8 {
+                    break
+                }
+                if scale > 0u64 {
+                    acc += d.to_u64() * scale
+                    scale /= 10u64
+                }
+                pos += 1u64
+            }
+            if pos == frac_start {
+                fail .InvalidTimestamp { at: base_at + pos }
+            }
+            nanos = acc.to_u32()
+        }
+    }
+
+    // Optional timezone offset: 'Z'/'z' or ('+'|'-')hh[:mm]
+    let offset_secs: i64 = 0i64
+    if pos < e {
+        let tz: u8 = data[pos]
+        if tz == 90u8 || tz == 122u8 {
+            pos += 1u64
+        } else if tz == 43u8 || tz == 45u8 {
+            let neg_tz: bool = tz == 45u8
+            pos += 1u64
+            if pos + 2u64 > e {
+                fail .InvalidTimestamp { at: base_at + pos }
+            }
+            let tz_h: u64 = parse_2digits(data, pos, base_at)?
+            pos += 2u64
+            let tz_m: u64 = 0u64
+            if pos < e {
+                if data[pos] == 58u8 {
+                    pos += 1u64
+                }
+                if pos + 2u64 > e {
+                    fail .InvalidTimestamp { at: base_at + pos }
+                }
+                tz_m = parse_2digits(data, pos, base_at)?
+                pos += 2u64
+            }
+            if tz_h > 23u64 || tz_m > 59u64 {
+                fail .InvalidTimestamp { at: base_at + pos }
+            }
+            let mag: i64 = (tz_h * 3600u64 + tz_m * 60u64).to_i64()
+            offset_secs = if neg_tz { 0i64 - mag } else { mag }
+        } else {
+            fail .InvalidTimestamp { at: base_at + pos }
+        }
+    }
+
+    if pos != e {
+        fail .InvalidTimestamp { at: base_at + pos }
+    }
+
+    let days: i64 = days_from_civil_ymd(year, month, day)
+    let local_secs: i64 = days * 86_400i64 + (hour * 3600u64 + minute * 60u64 + second).to_i64()
+    IsoTimestamp { unix_secs: local_secs - offset_secs, nanos }
+}
+
+/// Parse an ISO-8601 timestamp from UTF-8 bytes.
+@inline
+pub fn IsoTimestamp.parse_bytes(data: [u8]) -> IsoTimestamp fails { GpxKmlError } {
+    parse_iso_timestamp_at(data, 0u64)?
+}
+
+/// Parse an ISO-8601 timestamp from a `str`.
+@inline
+pub fn IsoTimestamp.parse(s: str) -> IsoTimestamp fails { GpxKmlError } {
+    parse_iso_timestamp_at(s, 0u64)?
+}
+
+/// Push a 2-digit zero-padded ASCII number (`00..99`) into `out`.
+@inline
+priv fn push_2digits(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((48u64 + (v / 10u64) % 10u64).to_u8())
+    out.push_byte((48u64 + v % 10u64).to_u8())
+}
+
+/// Push a 4-digit zero-padded ASCII year (`0000..9999`) into `out`.
+@inline
+priv fn push_4digits(mut out: std.bytes.Bytes, v: u64) {
+    out.push_byte((48u64 + (v / 1000u64) % 10u64).to_u8())
+    out.push_byte((48u64 + (v / 100u64) % 10u64).to_u8())
+    out.push_byte((48u64 + (v / 10u64) % 10u64).to_u8())
+    out.push_byte((48u64 + v % 10u64).to_u8())
+}
+
+/// Append canonical UTC RFC 3339 / ISO-8601 representation (`YYYY-MM-DDThh:mm:ss[.frac]Z`) into `out`.
+pub fn IsoTimestamp.push_to_bytes(ts: IsoTimestamp, mut out: std.bytes.Bytes) {
+    let total_secs: i64 = ts.unix_secs
+    let days: i64 = if total_secs >= 0i64 {
+        total_secs / 86_400i64
+    } else {
+        (total_secs - 86_399i64) / 86_400i64
+    }
+    let rem_secs: u64 = (total_secs - days * 86_400i64).to_u64()
+    let hour: u64 = rem_secs / 3600u64
+    let minute: u64 = (rem_secs % 3600u64) / 60u64
+    let second: u64 = rem_secs % 60u64
+    let (year_i, month, day) = civil_from_days_ymd(days)
+    let year_u: u64 = if year_i >= 0i64 { year_i.to_u64() } else { 0u64 }
+
+    push_4digits(mut out, year_u)
+    out.push_byte(45u8)
+    push_2digits(mut out, month)
+    out.push_byte(45u8)
+    push_2digits(mut out, day)
+    out.push_byte(84u8)
+    push_2digits(mut out, hour)
+    out.push_byte(58u8)
+    push_2digits(mut out, minute)
+    out.push_byte(58u8)
+    push_2digits(mut out, second)
+
+    if ts.nanos > 0u32 {
+        out.push_byte(46u8)
+        // Strip trailing fractional zeros
+        let frac: u64 = ts.nanos.to_u64()
+        let digits: u64 = 9u64
+        while digits > 1u64 && (frac % 10u64) == 0u64 {
+            frac /= 10u64
+            digits -= 1u64
+        }
+        // Emit `digits` characters from most significant to least significant
+        let div: u64 = 1u64
+        let k: u64 = 1u64
+        while k < digits {
+            div *= 10u64
+            k += 1u64
+        }
+        while div > 0u64 {
+            out.push_byte((48u64 + (frac / div) % 10u64).to_u8())
+            div /= 10u64
+        }
+    }
+    out.push_byte(90u8)
+}
+
+/// Format an `IsoTimestamp` as a canonical UTC ISO-8601 `str`.
+pub fn IsoTimestamp.format(ts: IsoTimestamp) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+    ts.push_to_bytes(mut out)
+    out.into_str() ?? ""
+}
+
+/// Signed elapsed duration in seconds from `earlier` to `later` (`later - earlier`).
+@inline
+pub fn IsoTimestamp.diff_secs(earlier: IsoTimestamp, later: IsoTimestamp) -> f64 {
+    let ds: f64 = (later.unix_secs - earlier.unix_secs).to_f64()
+    let dn: f64 = (later.nanos.to_i64() - earlier.nanos.to_i64()).to_f64() * 1.0e-9
+    ds + dn
+}

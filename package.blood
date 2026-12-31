@@ -1,0 +1,12 @@
+/// Pure Blood geospatial GPS/XML engine for TopoGrafix GPX 1.1 & 1.0, OGC KML 2.2,
+/// and Garmin TCX (Training Center XML), with zero-copy SIMD streaming XML scanning,
+/// RFC 3339 / ISO-8601 timestamps, WGS84 Haversine distance, elevation/duration track analytics,
+/// Ramer-Douglas-Peucker simplification, and cross-format converters.
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "gpx_kml"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

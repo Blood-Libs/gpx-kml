@@ -1,0 +1,492 @@
+/// Garmin TCX (Training Center XML v2) streaming pull parser supporting multi-activity
+/// databases, laps, GPS positions, altitude, cumulative distance, heart rate (BPM),
+/// cycling/running cadence (RPM/SPM), power (Watts), and speed via Garmin `ActivityExtension` (`TPX`).
+namespace gpx_kml
+
+/// A single `<Trackpoint>` inside a Garmin TCX `<Lap><Track>`.
+@derive(Eq, Show)
+pub struct TcxTrackpoint {
+    /// UTC timestamp (`<Time>`).
+    pub time: Option<IsoTimestamp>,
+    /// Latitude in decimal degrees (`<Position><LatitudeDegrees>`).
+    pub lat: Option<f64>,
+    /// Longitude in decimal degrees (`<Position><LongitudeDegrees>`).
+    pub lon: Option<f64>,
+    /// Altitude in meters (`<AltitudeMeters>`).
+    pub altitude_m: Option<f64>,
+    /// Cumulative distance in meters (`<DistanceMeters>`).
+    pub distance_m: Option<f64>,
+    /// Heart rate in beats per minute (`<HeartRateBpm><Value>`).
+    pub heart_rate_bpm: Option<u16>,
+    /// Cadence in RPM or SPM (`<Cadence>` or `<TPX><RunCadence>`).
+    pub cadence_rpm: Option<u16>,
+    /// Instantaneous power output in watts (`<Extensions><TPX><Watts>`).
+    pub watts: Option<u16>,
+    /// Instantaneous speed in meters/second (`<Extensions><TPX><Speed>`).
+    pub speed_mps: Option<f64>,
+}
+
+/// Construct an empty `TcxTrackpoint`.
+@inline
+pub fn TcxTrackpoint.empty() -> TcxTrackpoint {
+    TcxTrackpoint {
+        time: .None,
+        lat: .None,
+        lon: .None,
+        altitude_m: .None,
+        distance_m: .None,
+        heart_rate_bpm: .None,
+        cadence_rpm: .None,
+        watts: .None,
+        speed_mps: .None,
+    }
+}
+
+/// A `<Lap>` within a Garmin TCX `<Activity>`.
+@derive(Eq, Show)
+pub struct TcxLap {
+    /// Lap start UTC timestamp (`StartTime` attribute).
+    pub start_time: Option<IsoTimestamp>,
+    /// Total lap elapsed time in seconds (`<TotalTimeSeconds>`).
+    pub total_time_secs: Option<f64>,
+    /// Total lap distance in meters (`<DistanceMeters>`).
+    pub distance_m: Option<f64>,
+    /// Maximum lap speed in meters/second (`<MaximumSpeed>`).
+    pub max_speed_mps: Option<f64>,
+    /// Energy expenditure in kilocalories (`<Calories>`).
+    pub calories: Option<u32>,
+    /// Lap average heart rate in BPM (`<AverageHeartRateBpm><Value>`).
+    pub avg_heart_rate_bpm: Option<u16>,
+    /// Lap maximum heart rate in BPM (`<MaximumHeartRateBpm><Value>`).
+    pub max_heart_rate_bpm: Option<u16>,
+    /// Lap intensity (`"Active"` / `"Resting"`).
+    pub intensity: Option<str>,
+    /// Lap trigger method (`"Manual"`, `"Distance"`, `"Time"`, etc.).
+    pub trigger_method: Option<str>,
+    /// Recorded trackpoints across all `<Track>` blocks in this lap.
+    pub trackpoints: Vec<TcxTrackpoint>,
+}
+
+/// Construct an empty `TcxLap`.
+pub fn TcxLap.empty() -> TcxLap {
+    TcxLap {
+        start_time: .None,
+        total_time_secs: .None,
+        distance_m: .None,
+        max_speed_mps: .None,
+        calories: .None,
+        avg_heart_rate_bpm: .None,
+        max_heart_rate_bpm: .None,
+        intensity: .None,
+        trigger_method: .None,
+        trackpoints: Vec.new<TcxTrackpoint>(),
+    }
+}
+
+/// A Garmin TCX `<Activity>` (e.g. `"Running"`, `"Biking"`, `"Other"`).
+@derive(Eq, Show)
+pub struct TcxActivity {
+    /// Sport name from `Sport` attribute (defaults to `"Other"` if omitted).
+    pub sport: str,
+    /// Activity identifier (`<Id>`, typically an ISO-8601 timestamp string).
+    pub id: Option<str>,
+    /// Optional user notes (`<Notes>`).
+    pub notes: Option<str>,
+    /// Ordered laps in this activity.
+    pub laps: Vec<TcxLap>,
+}
+
+/// Construct an empty `TcxActivity` for `sport`.
+pub fn TcxActivity.new(move sport: str) -> TcxActivity {
+    TcxActivity { sport, id: .None, notes: .None, laps: Vec.new<TcxLap>() }
+}
+
+/// Top-level Garmin TCX `<TrainingCenterDatabase>`.
+@derive(Eq, Show)
+pub struct TcxDatabase {
+    /// All parsed activities inside `<Activities>`.
+    pub activities: Vec<TcxActivity>,
+}
+
+// --- Streaming TCX Parser ---
+
+/// Parse `<HeartRateBpm><Value>N</Value></HeartRateBpm>` (or Avg/Max variants).
+priv fn parse_tcx_hr_wrapper(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> Option<u16> fails { GpxKmlError } {
+    if tok.self_closing {
+        return .None
+    }
+    let val_opt: Option<u16> = .None
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return val_opt
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "Value") {
+                    let v: u64 = read_leaf_u64(src, mut cur, child)?
+                    if v > 65535u64 {
+                        fail .InvalidNumber { at: child.tag_at }
+                    }
+                    val_opt = .Some(v.to_u16())
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Position><LatitudeDegrees>...</LatitudeDegrees><LongitudeDegrees>...</LongitudeDegrees></Position>`.
+priv fn parse_tcx_position(src: [u8], mut cur: XmlCursor, tok: TagToken, mut tp: TcxTrackpoint, depth: u64) fails { GpxKmlError } {
+    if tok.self_closing {
+        return
+    }
+    let lat_opt: Option<f64> = .None
+    let lon_opt: Option<f64> = .None
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                if lat_opt is .Some(la) {
+                    if la < -90.0 || la > 90.0 {
+                        fail .CoordinateOutOfBounds { lat: la, lon: lon_opt ?? 0.0 }
+                    }
+                    tp.lat = .Some(la)
+                }
+                if lon_opt is .Some(lo) {
+                    if lo < -180.0 || lo > 180.0 {
+                        fail .CoordinateOutOfBounds { lat: lat_opt ?? 0.0, lon: lo }
+                    }
+                    tp.lon = .Some(lo)
+                }
+                return
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "LatitudeDegrees") {
+                    lat_opt = .Some(read_leaf_f64(src, mut cur, child)?)
+                } else if span_eq(src, ln, "LongitudeDegrees") {
+                    lon_opt = .Some(read_leaf_f64(src, mut cur, child)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Extensions>` inside `<Trackpoint>`, extracting Garmin `TPX` (`Watts`, `RunCadence`, `Speed`).
+priv fn parse_tcx_tp_extensions(src: [u8], mut cur: XmlCursor, root_tok: TagToken, mut tp: TcxTrackpoint, depth: u64) fails { GpxKmlError } {
+    if root_tok.self_closing {
+        return
+    }
+    let stack: Vec<ByteSpan> = Vec.with_capacity<ByteSpan>(6u64)
+    stack.push(root_tok.full_name)
+    while !stack.is_empty() {
+        let tok: TagToken = next_tag(src, mut cur, true)?
+        match tok.kind {
+            .Start => {
+                if !tok.self_closing {
+                    let ln: ByteSpan = tok.local_name
+                    let is_watts: bool = span_eq(src, ln, "Watts")
+                    let is_rcad: bool = !is_watts && span_eq(src, ln, "RunCadence")
+                    let is_spd: bool = !is_watts && !is_rcad && span_eq(src, ln, "Speed")
+                    if is_watts || is_rcad || is_spd {
+                        let leaf: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+                        if leaf is .Some(sp) {
+                            let trimmed: ByteSpan = trim_span(src, sp)
+                            if trimmed.end > trimmed.start {
+                                if is_watts {
+                                    let v: u64 = parse_u64_span(src, trimmed)?
+                                    if v <= 65535u64 {
+                                        tp.watts = .Some(v.to_u16())
+                                    }
+                                } else if is_rcad {
+                                    let v: u64 = parse_u64_span(src, trimmed)?
+                                    if v <= 65535u64 && tp.cadence_rpm.is_none() {
+                                        tp.cadence_rpm = .Some(v.to_u16())
+                                    }
+                                } else if is_spd {
+                                    tp.speed_mps = .Some(parse_f64_span(src, trimmed)?)
+                                }
+                            }
+                            continue
+                        }
+                    }
+                    if depth + stack.len() >= MAX_XML_DEPTH {
+                        fail .NestingLimitExceeded { at: tok.tag_at }
+                    }
+                    stack.push(tok.full_name)
+                }
+            },
+            .End => {
+                let top_idx: u64 = stack.len() - 1u64
+                let expected: ByteSpan = stack[top_idx]
+                if !spans_eq(src, tok.full_name, expected) {
+                    fail .MismatchedClosingTag { at: tok.tag_at }
+                }
+                let _ = stack.pop() ?? expected
+            },
+            .Eof => fail .UnexpectedEof { at: root_tok.tag_at },
+        }
+    }
+}
+
+/// Parse `<Trackpoint>`.
+priv fn parse_tcx_trackpoint(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> TcxTrackpoint fails { GpxKmlError } {
+    let tp: TcxTrackpoint = TcxTrackpoint.empty()
+    if tok.self_closing {
+        return tp
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return tp
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "Time") {
+                    tp.time = .Some(read_leaf_timestamp(src, mut cur, child)?)
+                } else if span_eq(src, ln, "Position") {
+                    parse_tcx_position(src, mut cur, child, mut tp, depth + 1u64)?
+                } else if span_eq(src, ln, "AltitudeMeters") {
+                    tp.altitude_m = read_leaf_opt_f64(src, mut cur, child)?
+                } else if span_eq(src, ln, "DistanceMeters") {
+                    tp.distance_m = read_leaf_opt_f64(src, mut cur, child)?
+                } else if span_eq(src, ln, "HeartRateBpm") {
+                    tp.heart_rate_bpm = parse_tcx_hr_wrapper(src, mut cur, child, depth + 1u64)?
+                } else if span_eq(src, ln, "Cadence") {
+                    let v: u64 = read_leaf_u64(src, mut cur, child)?
+                    if v > 65535u64 {
+                        fail .InvalidNumber { at: child.tag_at }
+                    }
+                    tp.cadence_rpm = .Some(v.to_u16())
+                } else if span_eq(src, ln, "Extensions") {
+                    parse_tcx_tp_extensions(src, mut cur, child, mut tp, depth + 1u64)?
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Track>` inside a `<Lap>`, appending trackpoints into `pts`.
+priv fn parse_tcx_track(src: [u8], mut cur: XmlCursor, tok: TagToken, mut pts: Vec<TcxTrackpoint>, depth: u64) fails { GpxKmlError } {
+    if tok.self_closing {
+        return
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "Trackpoint") {
+                    pts.push(parse_tcx_trackpoint(src, mut cur, child, depth + 1u64)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Lap StartTime="...">`.
+priv fn parse_tcx_lap(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> TcxLap fails { GpxKmlError } {
+    let lap: TcxLap = TcxLap.empty()
+    let ac: AttrCursor = attr_cursor_of(tok)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(src, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        if span_eq(src, aname, "StartTime") {
+            lap.start_time = .Some(parse_iso_timestamp_at(src[aval.start..aval.end], aval.start)?)
+        }
+    }
+    if tok.self_closing {
+        return lap
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return lap
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "Track") {
+                    parse_tcx_track(src, mut cur, child, mut lap.trackpoints, depth + 1u64)?
+                } else if span_eq(src, ln, "TotalTimeSeconds") {
+                    lap.total_time_secs = read_leaf_opt_f64(src, mut cur, child)?
+                } else if span_eq(src, ln, "DistanceMeters") {
+                    lap.distance_m = read_leaf_opt_f64(src, mut cur, child)?
+                } else if span_eq(src, ln, "MaximumSpeed") {
+                    lap.max_speed_mps = read_leaf_opt_f64(src, mut cur, child)?
+                } else if span_eq(src, ln, "Calories") {
+                    let v: u64 = read_leaf_u64(src, mut cur, child)?
+                    if v > 4_294_967_295u64 {
+                        fail .InvalidNumber { at: child.tag_at }
+                    }
+                    lap.calories = .Some(v.to_u32())
+                } else if span_eq(src, ln, "AverageHeartRateBpm") {
+                    lap.avg_heart_rate_bpm = parse_tcx_hr_wrapper(src, mut cur, child, depth + 1u64)?
+                } else if span_eq(src, ln, "MaximumHeartRateBpm") {
+                    lap.max_heart_rate_bpm = parse_tcx_hr_wrapper(src, mut cur, child, depth + 1u64)?
+                } else if span_eq(src, ln, "Intensity") {
+                    lap.intensity = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "TriggerMethod") {
+                    lap.trigger_method = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Activity Sport="...">`.
+priv fn parse_tcx_activity(src: [u8], mut cur: XmlCursor, tok: TagToken, depth: u64) -> TcxActivity fails { GpxKmlError } {
+    let sport: str = "Other"
+    let ac: AttrCursor = attr_cursor_of(tok)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(src, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        if span_eq(src, aname, "Sport") {
+            sport = decode_xml_span_to_str(src, aval)?
+        }
+    }
+    let act: TcxActivity = TcxActivity.new(move sport)
+    if tok.self_closing {
+        return act
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return act
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "Id") {
+                    act.id = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "Notes") {
+                    act.notes = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "Lap") {
+                    act.laps.push(parse_tcx_lap(src, mut cur, child, depth + 1u64)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<Activities>` container inside `<TrainingCenterDatabase>`.
+priv fn parse_tcx_activities_el(
+    src: [u8],
+    mut cur: XmlCursor,
+    tok: TagToken,
+    mut out: Vec<TcxActivity>,
+    depth: u64,
+) fails { GpxKmlError } {
+    if tok.self_closing {
+        return
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "Activity") {
+                    out.push(parse_tcx_activity(src, mut cur, child, depth + 1u64)?)
+                } else {
+                    skip_element_subtree(src, mut cur, child, depth + 1u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse a Garmin TCX `<TrainingCenterDatabase>` from raw UTF-8 bytes into a `TcxDatabase`.
+pub fn parse_tcx_database(bytes: [u8]) -> TcxDatabase fails { GpxKmlError } {
+    let cur: XmlCursor = xml_init_cursor(bytes)?
+    let root: TagToken = next_tag(bytes, mut cur, false)?
+    if root.kind != .Start || !span_eq(bytes, root.local_name, "TrainingCenterDatabase") {
+        fail .InvalidRootElement { at: root.tag_at }
+    }
+    let activities: Vec<TcxActivity> = Vec.new<TcxActivity>()
+    if root.self_closing {
+        return TcxDatabase { activities }
+    }
+    while true {
+        let child: TagToken = next_tag(bytes, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(bytes, child.full_name, root.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return TcxDatabase { activities }
+            },
+            .Eof => fail .UnexpectedEof { at: root.tag_at },
+            .Start => {
+                if span_eq(bytes, child.local_name, "Activities") {
+                    parse_tcx_activities_el(bytes, mut cur, child, mut activities, 2u64)?
+                } else {
+                    skip_element_subtree(bytes, mut cur, child, 2u64)?
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: root.tag_at }
+}
+
+/// Parse all `<Activity>` records from a Garmin TCX document (raw UTF-8 bytes).
+pub fn parse_tcx(bytes: [u8]) -> Vec<TcxActivity> fails { GpxKmlError } {
+    let db: TcxDatabase = parse_tcx_database(bytes)?
+    db.activities
+}
+
+/// Parse all `<Activity>` records from a Garmin TCX UTF-8 `str`.
+pub fn parse_tcx_str(s: str) -> Vec<TcxActivity> fails { GpxKmlError } {
+    parse_tcx(s)?
+}

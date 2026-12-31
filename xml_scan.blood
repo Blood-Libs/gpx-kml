@@ -1,0 +1,1003 @@
+/// High-speed zero-copy streaming XML scanner and entity/number/escaping primitives
+/// over raw UTF-8 `[u8]` byte slices using SIMD `std.bytes.find_byte*`.
+/// Never builds a DOM in memory and never allocates for tag names, attribute names,
+/// or numeric leaf values.
+namespace gpx_kml
+
+/// Maximum nested XML element depth permitted before failing with `NestingLimitExceeded`.
+priv const MAX_XML_DEPTH: u64 = 128u64
+
+/// Zero-copy byte span `[start, end)` referencing the source XML buffer.
+@derive(Copy, Eq, Show)
+priv struct ByteSpan {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Streaming cursor position over an XML byte slice (`src: [u8]`).
+@derive(Copy, Eq, Show)
+priv struct XmlCursor {
+    pub pos: u64,
+}
+
+/// Classification of the next XML markup event at the current element level.
+@derive(Copy, Eq, Show)
+priv enum XmlTagKind {
+    /// Opening tag `<name ...>` (or self-closing `<name .../>`).
+    Start,
+    /// Closing tag `</name>`.
+    End,
+    /// End of input reached without further markup.
+    Eof,
+}
+
+/// Zero-copy tag token yielded by the streaming scanner.
+@derive(Copy, Eq, Show)
+priv struct TagToken {
+    /// Tag kind (`Start`, `End`, or `Eof`).
+    pub kind: XmlTagKind,
+    /// Byte offset of the opening `<` for error reporting.
+    pub tag_at: u64,
+    /// Full QName span (including optional namespace prefix, e.g. `gpxtpx:hr`).
+    pub full_name: ByteSpan,
+    /// Local name span after stripping any `prefix:` (e.g. `hr`).
+    pub local_name: ByteSpan,
+    /// Start offset of attribute list inside `<name ...>` (for `Start` tags).
+    pub attr_start: u64,
+    /// End offset of attribute list (just before `>` or `/>`).
+    pub attr_end: u64,
+    /// True if `<name .../>` is self-closing.
+    pub self_closing: bool,
+}
+
+/// Return `true` if `b` is XML 1.0 ASCII whitespace (` `, `\t`, `\r`, `\n`).
+@inline
+priv fn is_xml_ws(b: u8) -> bool {
+    b <= 32u8 && (b == 32u8 || b == 10u8 || b == 13u8 || b == 9u8)
+}
+
+/// Return `true` if `b` is a valid ASCII XML Name start byte.
+@inline
+priv fn is_name_start_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || b == 95u8
+        || b == 58u8
+}
+
+/// Return `true` if `b` is a valid ASCII XML Name continuation byte.
+@inline
+priv fn is_name_char_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8)
+        || b == 95u8
+        || b == 45u8
+        || b == 46u8
+        || b == 58u8
+}
+
+/// Compare byte span `src[sp.start..sp.end]` with ASCII string literal `lit`.
+@inline
+priv fn span_eq(src: [u8], sp: ByteSpan, lit: str) -> bool {
+    let n: u64 = sp.end - sp.start
+    let lb: [u8] = lit
+    if n != lb.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if src[sp.start + i] != lb[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Compare two byte spans within the same `src` buffer for byte-for-byte equality.
+@inline
+priv fn spans_eq(src: [u8], a: ByteSpan, b: ByteSpan) -> bool {
+    let n: u64 = a.end - a.start
+    if n != (b.end - b.start) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if src[a.start + i] != src[b.start + i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Strip optional `prefix:` from a QName span, returning the local name span.
+@inline
+priv fn local_name_of(src: [u8], full: ByteSpan) -> ByteSpan {
+    let colon: u64 = std.bytes.find_byte(src, full.start, full.end, 58u8)
+    if colon < full.end {
+        ByteSpan { start: colon + 1u64, end: full.end }
+    } else {
+        full
+    }
+}
+
+/// Initialize cursor at the start of an XML document, validating UTF-8 once via SIMD
+/// and skipping an optional UTF-8 BOM (`0xEF 0xBB 0xBF`).
+priv fn xml_init_cursor(src: [u8]) -> XmlCursor fails { GpxKmlError } {
+    if src.len() == 0u64 {
+        fail .EmptyInput
+    }
+    try {
+        std.bytes.validate_utf8(src)?
+    } catch {
+        std.Malformed { at } => fail .InvalidUtf8 { at },
+    }
+    let start: u64 = if src.len() >= 3u64
+        && src[0u64] == 0xEFu8
+        && src[1u64] == 0xBBu8
+        && src[2u64] == 0xBFu8
+    {
+        3u64
+    } else {
+        0u64
+    }
+    XmlCursor { pos: start }
+}
+
+/// Advance `cur` past ASCII whitespace.
+@inline
+priv fn skip_ws(src: [u8], mut cur: XmlCursor) {
+    let n: u64 = src.len()
+    let p: u64 = cur.pos
+    while p < n && is_xml_ws(src[p]) {
+        p += 1u64
+    }
+    cur.pos = p
+}
+
+/// Skip `<!-- ... -->` starting with `cur.pos` at `<`.
+priv fn skip_comment(src: [u8], mut cur: XmlCursor) fails { GpxKmlError } {
+    let n: u64 = src.len()
+    let start: u64 = cur.pos
+    if start + 4u64 > n || src[start + 2u64] != 45u8 || src[start + 3u64] != 45u8 {
+        fail .MalformedXml { at: start }
+    }
+    let end_pos: u64 = std.bytes.find(src, start + 4u64, n, "-->")
+    if end_pos >= n {
+        fail .UnexpectedEof { at: start }
+    }
+    cur.pos = end_pos + 3u64
+}
+
+/// Skip `<? ... ?>` processing instruction starting with `cur.pos` at `<`.
+priv fn skip_pi(src: [u8], mut cur: XmlCursor) fails { GpxKmlError } {
+    let n: u64 = src.len()
+    let start: u64 = cur.pos
+    let end_pos: u64 = std.bytes.find(src, start + 2u64, n, "?>")
+    if end_pos >= n {
+        fail .UnexpectedEof { at: start }
+    }
+    cur.pos = end_pos + 2u64
+}
+
+/// Skip `<!DOCTYPE ...>` (supporting optional `[ ... ]` internal subset) starting at `<`.
+priv fn skip_doctype(src: [u8], mut cur: XmlCursor) fails { GpxKmlError } {
+    let n: u64 = src.len()
+    let start: u64 = cur.pos
+    let p: u64 = start + 2u64
+    let depth: u64 = 1u64
+    let in_quote: u8 = 0u8
+    while p < n && depth > 0u64 {
+        let b: u8 = src[p]
+        if in_quote != 0u8 {
+            if b == in_quote {
+                in_quote = 0u8
+            }
+        } else if b == 34u8 || b == 39u8 {
+            in_quote = b
+        } else if b == 60u8 {
+            depth += 1u64
+        } else if b == 62u8 {
+            depth -= 1u64
+        }
+        p += 1u64
+    }
+    if depth != 0u64 {
+        fail .UnexpectedEof { at: start }
+    }
+    cur.pos = p
+}
+
+/// Scan an XML name starting at `cur.pos`, validating every byte is a valid ASCII XML Name char,
+/// and returning `(full_name, local_name)` in a single pass without rescanning for `:`.
+@inline
+priv fn scan_xml_qname(src: [u8], mut cur: XmlCursor) -> (ByteSpan, ByteSpan) fails { GpxKmlError } {
+    let n: u64 = src.len()
+    let start: u64 = cur.pos
+    if start >= n || !is_name_start_byte(src[start]) {
+        fail .MalformedXml { at: start }
+    }
+    let local_start: u64 = if src[start] == 58u8 { start + 1u64 } else { start }
+    let p: u64 = start + 1u64
+    while p < n {
+        let b: u8 = src[p]
+        if !is_name_char_byte(b) {
+            break
+        }
+        if b == 58u8 && local_start == start {
+            local_start = p + 1u64
+        }
+        p += 1u64
+    }
+    // Reject immediately following non-delimiter bytes (e.g. non-ASCII `<xml∂>`)
+    if p < n {
+        let next: u8 = src[p]
+        if !is_xml_ws(next) && next != 62u8 && next != 47u8 && next != 61u8 {
+            fail .MalformedXml { at: p }
+        }
+    }
+    cur.pos = p
+    (ByteSpan { start, end: p }, ByteSpan { start: local_start, end: p })
+}
+
+/// Scan past the attribute list of an opening tag `<name ...>` / `<name .../>`,
+/// validating quote balancing and returning `(attr_start, attr_end, self_closing)`.
+@inline
+priv fn scan_tag_tail(src: [u8], mut cur: XmlCursor) -> (u64, u64, bool) fails { GpxKmlError } {
+    let n: u64 = src.len()
+    let attr_start: u64 = cur.pos
+    if attr_start < n {
+        let b0: u8 = src[attr_start]
+        if b0 == 62u8 {
+            cur.pos = attr_start + 1u64
+            return (attr_start, attr_start, false)
+        }
+        if b0 == 47u8 && attr_start + 1u64 < n && src[attr_start + 1u64] == 62u8 {
+            cur.pos = attr_start + 2u64
+            return (attr_start, attr_start, true)
+        }
+    }
+    let p: u64 = attr_start
+    while p < n {
+        // Fast SIMD jump to next quote `"` or `'` or `>`
+        let hit: u64 = std.bytes.find_byte3(src, p, n, 62u8, 34u8, 39u8)
+        if hit >= n {
+            fail .UnexpectedEof { at: attr_start }
+        }
+        let b: u8 = src[hit]
+        if b == 62u8 {
+            // Found closing `>`
+            let self_closing: bool = hit > attr_start && src[hit - 1u64] == 47u8
+            let attr_end: u64 = if self_closing { hit - 1u64 } else { hit }
+            cur.pos = hit + 1u64
+            return (attr_start, attr_end, self_closing)
+        }
+        // Inside quoted attribute value: SIMD jump to matching closing quote
+        let close_q: u64 = std.bytes.find_byte(src, hit + 1u64, n, b)
+        if close_q >= n {
+            fail .UnexpectedEof { at: hit }
+        }
+        p = close_q + 1u64
+    }
+    fail .UnexpectedEof { at: attr_start }
+}
+
+/// Read the next Start or End XML tag at the current element container level.
+/// Skips inter-element whitespace, XML comments, PIs, and DOCTYPE declarations.
+/// When `allow_text` is `false`, non-whitespace stray character text before `<` fails with `MalformedXml`.
+priv fn next_tag(src: [u8], mut cur: XmlCursor, allow_text: bool) -> TagToken fails { GpxKmlError } {
+    let n: u64 = src.len()
+    while true {
+        if allow_text {
+            let lt: u64 = std.bytes.find_byte(src, cur.pos, n, 60u8)
+            cur.pos = lt
+        } else {
+            skip_ws(src, mut cur)
+        }
+        let p: u64 = cur.pos
+        if p >= n {
+            return TagToken {
+                kind: .Eof,
+                tag_at: p,
+                full_name: ByteSpan { start: p, end: p },
+                local_name: ByteSpan { start: p, end: p },
+                attr_start: p,
+                attr_end: p,
+                self_closing: false,
+            }
+        }
+        if src[p] != 60u8 {
+            fail .MalformedXml { at: p }
+        }
+        if p + 1u64 >= n {
+            fail .UnexpectedEof { at: p }
+        }
+        let b1: u8 = src[p + 1u64]
+        if b1 == 63u8 {
+            // `<? ... ?>`
+            skip_pi(src, mut cur)?
+        } else if b1 == 33u8 {
+            // `<!--`, `<!DOCTYPE`, or `<![CDATA[`
+            if p + 3u64 < n && src[p + 2u64] == 45u8 && src[p + 3u64] == 45u8 {
+                skip_comment(src, mut cur)?
+            } else if p + 8u64 < n
+                && src[p + 2u64] == 91u8
+                && src[p + 3u64] == 67u8
+                && src[p + 4u64] == 68u8
+                && src[p + 5u64] == 65u8
+                && src[p + 6u64] == 84u8
+                && src[p + 7u64] == 65u8
+                && src[p + 8u64] == 91u8
+            {
+                if !allow_text {
+                    fail .MalformedXml { at: p }
+                }
+                let cd_end: u64 = std.bytes.find(src, p + 9u64, n, "]]>")
+                if cd_end >= n {
+                    fail .UnexpectedEof { at: p }
+                }
+                cur.pos = cd_end + 3u64
+            } else {
+                skip_doctype(src, mut cur)?
+            }
+        } else if b1 == 47u8 {
+            // Closing tag `</name>`
+            cur.pos = p + 2u64
+            let (full, loc) = scan_xml_qname(src, mut cur)?
+            skip_ws(src, mut cur)
+            if cur.pos >= n || src[cur.pos] != 62u8 {
+                fail .MalformedXml { at: cur.pos }
+            }
+            cur.pos += 1u64
+            return TagToken {
+                kind: .End,
+                tag_at: p,
+                full_name: full,
+                local_name: loc,
+                attr_start: cur.pos,
+                attr_end: cur.pos,
+                self_closing: false,
+            }
+        } else {
+            // Opening tag `<name ...>` or `<name .../>`
+            cur.pos = p + 1u64
+            let (full, loc) = scan_xml_qname(src, mut cur)?
+            let (attr_start, attr_end, self_closing) = scan_tag_tail(src, mut cur)?
+            return TagToken {
+                kind: .Start,
+                tag_at: p,
+                full_name: full,
+                local_name: loc,
+                attr_start,
+                attr_end,
+                self_closing,
+            }
+        }
+    }
+    fail .UnexpectedEof { at: cur.pos }
+}
+
+/// Zero-copy attribute cursor stepping through `[attr_start, attr_end)` of a `TagToken`.
+@derive(Copy, Eq, Show)
+priv struct AttrCursor {
+    pub pos: u64,
+    pub end: u64,
+}
+
+/// Create an `AttrCursor` for `tok`.
+@inline
+priv fn attr_cursor_of(tok: TagToken) -> AttrCursor {
+    AttrCursor { pos: tok.attr_start, end: tok.attr_end }
+}
+
+/// Read the next `(local_name_span, raw_value_span)` attribute pair, or `.None` at end of attributes.
+@inline
+priv fn next_attr(src: [u8], mut ac: AttrCursor) -> Option<(ByteSpan, ByteSpan)> fails { GpxKmlError } {
+    let e: u64 = ac.end
+    let p: u64 = ac.pos
+    while p < e && is_xml_ws(src[p]) {
+        p += 1u64
+    }
+    if p >= e {
+        ac.pos = p
+        return .None
+    }
+    if !is_name_start_byte(src[p]) {
+        fail .MalformedXml { at: p }
+    }
+    let name_start: u64 = p
+    p += 1u64
+    while p < e && is_name_char_byte(src[p]) {
+        p += 1u64
+    }
+    let name_full: ByteSpan = ByteSpan { start: name_start, end: p }
+    while p < e && is_xml_ws(src[p]) {
+        p += 1u64
+    }
+    if p >= e || src[p] != 61u8 {
+        fail .MalformedXml { at: p }
+    }
+    p += 1u64
+    while p < e && is_xml_ws(src[p]) {
+        p += 1u64
+    }
+    if p >= e || (src[p] != 34u8 && src[p] != 39u8) {
+        fail .MalformedXml { at: p }
+    }
+    let q: u8 = src[p]
+    p += 1u64
+    let val_start: u64 = p
+    let val_end: u64 = std.bytes.find_byte(src, val_start, e, q)
+    if val_end >= e {
+        fail .UnexpectedEof { at: val_start }
+    }
+    ac.pos = val_end + 1u64
+    .Some((local_name_of(src, name_full), ByteSpan { start: val_start, end: val_end }))
+}
+
+/// Append XML-unescaped bytes from `src[start..end]` into `out`, validating all `&...;` entities.
+priv fn unescape_xml_into(src: [u8], start: u64, end: u64, mut out: std.bytes.Bytes) fails { GpxKmlError } {
+    let p: u64 = start
+    while p < end {
+        let amp: u64 = std.bytes.find_byte(src, p, end, 38u8)
+        if amp > p {
+            out.push_bytes(src[p..amp])
+        }
+        if amp >= end {
+            return
+        }
+        let semi: u64 = std.bytes.find_byte(src, amp + 1u64, end, 59u8)
+        if semi >= end || semi == amp + 1u64 {
+            fail .InvalidEntity { at: amp }
+        }
+        let ent: ByteSpan = ByteSpan { start: amp + 1u64, end: semi }
+        if src[ent.start] == 35u8 {
+            // Numeric character reference `&#dec;` or `&#xhex;`
+            let cp: u32 = parse_char_ref(src, ent.start + 1u64, ent.end, amp)?
+            push_utf8_scalar(mut out, cp, amp)?
+        } else if span_eq(src, ent, "lt") {
+            out.push_byte(60u8)
+        } else if span_eq(src, ent, "gt") {
+            out.push_byte(62u8)
+        } else if span_eq(src, ent, "amp") {
+            out.push_byte(38u8)
+        } else if span_eq(src, ent, "quot") {
+            out.push_byte(34u8)
+        } else if span_eq(src, ent, "apos") {
+            out.push_byte(39u8)
+        } else {
+            fail .InvalidEntity { at: amp }
+        }
+        p = semi + 1u64
+    }
+}
+
+/// Parse a numeric XML character reference body (after `&#`).
+priv fn parse_char_ref(src: [u8], start: u64, end: u64, amp_at: u64) -> u32 fails { GpxKmlError } {
+    if start >= end {
+        fail .InvalidEntity { at: amp_at }
+    }
+    let val: u64 = 0u64
+    if src[start] == 120u8 || src[start] == 88u8 {
+        // Hexadecimal `&#x...;`
+        let p: u64 = start + 1u64
+        if p >= end {
+            fail .InvalidEntity { at: amp_at }
+        }
+        while p < end {
+            let b: u8 = src[p]
+            let d: u64 = if b >= 48u8 && b <= 57u8 {
+                (b - 48u8).to_u64()
+            } else if b >= 65u8 && b <= 70u8 {
+                (b - 55u8).to_u64()
+            } else if b >= 97u8 && b <= 102u8 {
+                (b - 87u8).to_u64()
+            } else {
+                fail .InvalidEntity { at: amp_at }
+            }
+            val = val * 16u64 + d
+            if val > 0x10FFFFu64 {
+                fail .InvalidEntity { at: amp_at }
+            }
+            p += 1u64
+        }
+    } else {
+        // Decimal `&#...;`
+        let p: u64 = start
+        while p < end {
+            let b: u8 = src[p]
+            if b < 48u8 || b > 57u8 {
+                fail .InvalidEntity { at: amp_at }
+            }
+            val = val * 10u64 + (b - 48u8).to_u64()
+            if val > 0x10FFFFu64 {
+                fail .InvalidEntity { at: amp_at }
+            }
+            p += 1u64
+        }
+    }
+    // Reject NUL and UTF-16 surrogates (invalid XML 1.0 chars)
+    if val == 0u64 || (val >= 0xD800u64 && val <= 0xDFFFu64) {
+        fail .InvalidEntity { at: amp_at }
+    }
+    val.to_u32()
+}
+
+/// Encode a validated Unicode scalar value as UTF-8 into `out`.
+priv fn push_utf8_scalar(mut out: std.bytes.Bytes, cp: u32, at: u64) fails { GpxKmlError } {
+    if cp <= 0x7Fu32 {
+        out.push_byte(cp.to_u8())
+    } else if cp <= 0x7FFu32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0xFFFFu32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0x10FFFFu32 {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        fail .InvalidEntity { at }
+    }
+}
+
+/// Convert a raw XML span into an owned `str`, unescaping `&...;` only when `&` is present.
+@inline
+priv fn decode_xml_span_to_str(src: [u8], sp: ByteSpan) -> str fails { GpxKmlError } {
+    let amp: u64 = std.bytes.find_byte(src, sp.start, sp.end, 38u8)
+    if amp >= sp.end {
+        // Fast path: no XML entities (UTF-8 already validated upfront)
+        try {
+            return std.bytes.to_str(src[sp.start..sp.end])?
+        } catch {
+            std.Malformed { at } => fail .InvalidUtf8 { at: sp.start + at },
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(sp.end - sp.start)
+    unescape_xml_into(src, sp.start, sp.end, mut out)?
+    try {
+        out.into_str()?
+    } catch {
+        std.Malformed { at } => fail .InvalidUtf8 { at: sp.start + at },
+    }
+}
+
+/// Fast-path leaf element text reader returning a zero-copy `ByteSpan` when the element
+/// contains plain text without entities, CDATA, or comments — OR returning `.None` to signal
+/// the caller to fall back to `read_leaf_text_owned`.
+/// Expects `tok` to be the already-consumed opening `Start` tag.
+@inline
+priv fn try_read_simple_leaf_span(src: [u8], mut cur: XmlCursor, tok: TagToken) -> Option<ByteSpan> fails { GpxKmlError } {
+    if tok.self_closing {
+        return .Some(ByteSpan { start: cur.pos, end: cur.pos })
+    }
+    let n: u64 = src.len()
+    let start: u64 = cur.pos
+    // Jump directly to `<` or `&` via SIMD
+    let hit: u64 = std.bytes.find_byte2(src, start, n, 60u8, 38u8)
+    if hit >= n {
+        fail .UnexpectedEof { at: start }
+    }
+    if src[hit] == 38u8 {
+        // Contains XML entity -> slow path
+        return .None
+    }
+    // Check if immediately followed by `</expected_tag>`
+    if hit + 2u64 >= n || src[hit + 1u64] != 47u8 {
+        // Child element, CDATA, comment, or PI -> slow path
+        return .None
+    }
+    // Fast path: closing tag is `</exact_name>` without trailing whitespace
+    let flen: u64 = tok.full_name.end - tok.full_name.start
+    if hit + 2u64 + flen < n && src[hit + 2u64 + flen] == 62u8 {
+        let close_cand: ByteSpan = ByteSpan { start: hit + 2u64, end: hit + 2u64 + flen }
+        if spans_eq(src, close_cand, tok.full_name) {
+            cur.pos = hit + 3u64 + flen
+            return .Some(ByteSpan { start, end: hit })
+        }
+    }
+    let saved_pos: u64 = cur.pos
+    cur.pos = hit + 2u64
+    let (close_full, _) = scan_xml_qname(src, mut cur)?
+    skip_ws(src, mut cur)
+    if cur.pos >= n || src[cur.pos] != 62u8 {
+        fail .MalformedXml { at: cur.pos }
+    }
+    if !spans_eq(src, close_full, tok.full_name) {
+        cur.pos = saved_pos
+        fail .MismatchedClosingTag { at: hit }
+    }
+    cur.pos += 1u64
+    .Some(ByteSpan { start, end: hit })
+}
+
+/// Full leaf element text reader supporting CDATA sections, XML entities, and comments,
+/// rejecting nested child elements and verifying the matching closing tag.
+priv fn read_leaf_text_slow(src: [u8], mut cur: XmlCursor, tok: TagToken) -> str fails { GpxKmlError } {
+    if tok.self_closing {
+        return ""
+    }
+    let n: u64 = src.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    while true {
+        let p: u64 = cur.pos
+        if p >= n {
+            fail .UnexpectedEof { at: tok.tag_at }
+        }
+        let lt: u64 = std.bytes.find_byte(src, p, n, 60u8)
+        if lt > p {
+            unescape_xml_into(src, p, lt, mut out)?
+        }
+        if lt >= n {
+            fail .UnexpectedEof { at: tok.tag_at }
+        }
+        if lt + 1u64 >= n {
+            fail .UnexpectedEof { at: lt }
+        }
+        let b1: u8 = src[lt + 1u64]
+        if b1 == 47u8 {
+            // Closing tag
+            cur.pos = lt + 2u64
+            let (close_full, _) = scan_xml_qname(src, mut cur)?
+            skip_ws(src, mut cur)
+            if cur.pos >= n || src[cur.pos] != 62u8 {
+                fail .MalformedXml { at: cur.pos }
+            }
+            if !spans_eq(src, close_full, tok.full_name) {
+                fail .MismatchedClosingTag { at: lt }
+            }
+            cur.pos += 1u64
+            try {
+                return out.into_str()?
+            } catch {
+                std.Malformed { at } => fail .InvalidUtf8 { at: tok.tag_at + at },
+            }
+        } else if b1 == 33u8
+            && lt + 8u64 < n
+            && src[lt + 2u64] == 91u8
+            && src[lt + 3u64] == 67u8
+            && src[lt + 4u64] == 68u8
+            && src[lt + 5u64] == 65u8
+            && src[lt + 6u64] == 84u8
+            && src[lt + 7u64] == 65u8
+            && src[lt + 8u64] == 91u8
+        {
+            // `<![CDATA[ ... ]]>`
+            let cd_start: u64 = lt + 9u64
+            let cd_end: u64 = std.bytes.find(src, cd_start, n, "]]>")
+            if cd_end >= n {
+                fail .UnexpectedEof { at: lt }
+            }
+            if cd_end > cd_start {
+                out.push_bytes(src[cd_start..cd_end])
+            }
+            cur.pos = cd_end + 3u64
+        } else if b1 == 33u8 && lt + 3u64 < n && src[lt + 2u64] == 45u8 && src[lt + 3u64] == 45u8 {
+            cur.pos = lt
+            skip_comment(src, mut cur)?
+        } else if b1 == 63u8 {
+            cur.pos = lt
+            skip_pi(src, mut cur)?
+        } else {
+            // Unexpected child start element inside leaf text element
+            fail .InvalidChildElement { at: lt }
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Read the text content of a leaf XML element as an owned `str`.
+/// When `allow_empty` is `false`, fails with `EmptyTextElement` if the resulting text is empty.
+@inline
+priv fn read_leaf_str(src: [u8], mut cur: XmlCursor, tok: TagToken, allow_empty: bool) -> str fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    let text: str = match fast {
+        .Some(sp) => {
+            if sp.end == sp.start {
+                ""
+            } else {
+                try {
+                    std.bytes.to_str(src[sp.start..sp.end])?
+                } catch {
+                    std.Malformed { at } => fail .InvalidUtf8 { at: sp.start + at },
+                }
+            }
+        },
+        .None => read_leaf_text_slow(src, mut cur, tok)?,
+    }
+    if !allow_empty && text.is_empty() {
+        fail .EmptyTextElement { at: tok.tag_at }
+    }
+    text
+}
+
+/// Read the raw text of a leaf element into a zero-copy span when simple, or an owned `str` on slow path,
+/// then parse `f64` directly without heap allocation on the hot path.
+@inline
+priv fn read_leaf_f64(src: [u8], mut cur: XmlCursor, tok: TagToken) -> f64 fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    match fast {
+        .Some(sp) => {
+            let trimmed: ByteSpan = trim_span(src, sp)
+            if trimmed.end == trimmed.start {
+                fail .EmptyTextElement { at: tok.tag_at }
+            }
+            parse_f64_span(src, trimmed)?
+        },
+        .None => {
+            let s: str = read_leaf_text_slow(src, mut cur, tok)?
+            let bs: [u8] = s
+            let sp: ByteSpan = trim_span(bs, ByteSpan { start: 0u64, end: bs.len() })
+            if sp.end == sp.start {
+                fail .EmptyTextElement { at: tok.tag_at }
+            }
+            parse_f64_span(bs, sp)?
+        },
+    }
+}
+
+/// Read an optional `f64` leaf element where empty tags (`<ele/>` or `<ele></ele>`) return `.None`.
+@inline
+priv fn read_leaf_opt_f64(src: [u8], mut cur: XmlCursor, tok: TagToken) -> Option<f64> fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    match fast {
+        .Some(sp) => {
+            let trimmed: ByteSpan = trim_span(src, sp)
+            if trimmed.end == trimmed.start {
+                .None
+            } else {
+                .Some(parse_f64_span(src, trimmed)?)
+            }
+        },
+        .None => {
+            let s: str = read_leaf_text_slow(src, mut cur, tok)?
+            let bs: [u8] = s
+            let sp: ByteSpan = trim_span(bs, ByteSpan { start: 0u64, end: bs.len() })
+            if sp.end == sp.start {
+                .None
+            } else {
+                .Some(parse_f64_span(bs, sp)?)
+            }
+        },
+    }
+}
+
+/// Read a `u64` leaf element without heap allocation on the hot path.
+@inline
+priv fn read_leaf_u64(src: [u8], mut cur: XmlCursor, tok: TagToken) -> u64 fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    match fast {
+        .Some(sp) => {
+            let trimmed: ByteSpan = trim_span(src, sp)
+            if trimmed.end == trimmed.start {
+                fail .EmptyTextElement { at: tok.tag_at }
+            }
+            parse_u64_span(src, trimmed)?
+        },
+        .None => {
+            let s: str = read_leaf_text_slow(src, mut cur, tok)?
+            let bs: [u8] = s
+            let sp: ByteSpan = trim_span(bs, ByteSpan { start: 0u64, end: bs.len() })
+            if sp.end == sp.start {
+                fail .EmptyTextElement { at: tok.tag_at }
+            }
+            parse_u64_span(bs, sp)?
+        },
+    }
+}
+
+/// Read an `i32` leaf element without heap allocation on the hot path.
+@inline
+priv fn read_leaf_i32(src: [u8], mut cur: XmlCursor, tok: TagToken) -> i32 fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    match fast {
+        .Some(sp) => {
+            let trimmed: ByteSpan = trim_span(src, sp)
+            if trimmed.end == trimmed.start {
+                fail .EmptyTextElement { at: tok.tag_at }
+            }
+            parse_i32_span(src, trimmed)?
+        },
+        .None => {
+            let s: str = read_leaf_text_slow(src, mut cur, tok)?
+            let bs: [u8] = s
+            let sp: ByteSpan = trim_span(bs, ByteSpan { start: 0u64, end: bs.len() })
+            if sp.end == sp.start {
+                fail .EmptyTextElement { at: tok.tag_at }
+            }
+            parse_i32_span(bs, sp)?
+        },
+    }
+}
+
+/// Read an `IsoTimestamp` leaf element with zero heap allocation on the hot path.
+@inline
+priv fn read_leaf_timestamp(src: [u8], mut cur: XmlCursor, tok: TagToken) -> IsoTimestamp fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    match fast {
+        .Some(sp) => parse_iso_timestamp_at(src[sp.start..sp.end], sp.start)?,
+        .None => {
+            let s: str = read_leaf_text_slow(src, mut cur, tok)?
+            parse_iso_timestamp_at(s, tok.tag_at)?
+        },
+    }
+}
+
+/// Consume an empty element (such as `<bounds ...></bounds>` or `<email .../>`),
+/// rejecting any nested child element or non-whitespace character text.
+priv fn expect_empty_element_end(src: [u8], mut cur: XmlCursor, tok: TagToken) fails { GpxKmlError } {
+    if tok.self_closing {
+        return
+    }
+    let end_tok: TagToken = next_tag(src, mut cur, false)?
+    if end_tok.kind != .End {
+        if end_tok.kind == .Eof {
+            fail .UnexpectedEof { at: tok.tag_at }
+        }
+        fail .InvalidChildElement { at: end_tok.tag_at }
+    }
+    if !spans_eq(src, end_tok.full_name, tok.full_name) {
+        fail .MismatchedClosingTag { at: end_tok.tag_at }
+    }
+}
+
+/// Skip an arbitrary XML subtree starting after its already-consumed opening `Start` tag,
+/// validating strict well-formed tag nesting (e.g. rejects `<a></extensions>`).
+priv fn skip_element_subtree(src: [u8], mut cur: XmlCursor, root_tok: TagToken, depth: u64) fails { GpxKmlError } {
+    if root_tok.self_closing {
+        return
+    }
+    if depth >= MAX_XML_DEPTH {
+        fail .NestingLimitExceeded { at: root_tok.tag_at }
+    }
+    let stack: Vec<ByteSpan> = Vec.with_capacity<ByteSpan>(8u64)
+    stack.push(root_tok.full_name)
+    while !stack.is_empty() {
+        let tok: TagToken = next_tag(src, mut cur, true)?
+        match tok.kind {
+            .Start => {
+                if !tok.self_closing {
+                    if depth + stack.len() >= MAX_XML_DEPTH {
+                        fail .NestingLimitExceeded { at: tok.tag_at }
+                    }
+                    stack.push(tok.full_name)
+                }
+            },
+            .End => {
+                let top_idx: u64 = stack.len() - 1u64
+                let expected: ByteSpan = stack[top_idx]
+                if !spans_eq(src, tok.full_name, expected) {
+                    fail .MismatchedClosingTag { at: tok.tag_at }
+                }
+                let _ = stack.pop() ?? expected
+            },
+            .Eof => fail .UnexpectedEof { at: root_tok.tag_at },
+        }
+    }
+}
+
+/// Trim leading and trailing ASCII whitespace from `sp`.
+@inline
+priv fn trim_span(src: [u8], sp: ByteSpan) -> ByteSpan {
+    let s: u64 = sp.start
+    let e: u64 = sp.end
+    while s < e && is_xml_ws(src[s]) {
+        s += 1u64
+    }
+    while e > s && is_xml_ws(src[e - 1u64]) {
+        e -= 1u64
+    }
+    ByteSpan { start: s, end: e }
+}
+
+/// Zero-allocation finite `f64` parser over `src[sp.start..sp.end]` backed by Blood's
+/// SIMD/SWAR Eisel-Lemire `std.num.parse_f64_bytes`.
+@inline
+priv fn parse_f64_span(src: [u8], sp: ByteSpan) -> f64 fails { GpxKmlError } {
+    if sp.end <= sp.start {
+        fail .InvalidNumber { at: sp.start }
+    }
+    let v: f64 = try {
+        std.num.parse_f64_bytes(src[sp.start..sp.end])?
+    } catch {
+        std.Malformed { at } => fail .InvalidNumber { at: sp.start + at },
+    }
+    if !v.is_finite() {
+        fail .InvalidNumber { at: sp.start }
+    }
+    v
+}
+
+/// Zero-allocation unsigned decimal `u64` parser over `src[sp.start..sp.end]`.
+@inline
+priv fn parse_u64_span(src: [u8], sp: ByteSpan) -> u64 fails { GpxKmlError } {
+    if sp.end <= sp.start {
+        fail .InvalidNumber { at: sp.start }
+    }
+    let acc: u64 = 0u64
+    let p: u64 = sp.start
+    while p < sp.end {
+        let b: u8 = src[p]
+        if b < 48u8 || b > 57u8 {
+            fail .InvalidNumber { at: p }
+        }
+        let d: u64 = (b - 48u8).to_u64()
+        if acc > 1_844_674_407_370_955_161u64
+            || (acc == 1_844_674_407_370_955_161u64 && d > 5u64)
+        {
+            fail .InvalidNumber { at: p }
+        }
+        acc = acc * 10u64 + d
+        p += 1u64
+    }
+    acc
+}
+
+/// Zero-allocation signed decimal `i32` parser over `src[sp.start..sp.end]`.
+@inline
+priv fn parse_i32_span(src: [u8], sp: ByteSpan) -> i32 fails { GpxKmlError } {
+    if sp.end <= sp.start {
+        fail .InvalidNumber { at: sp.start }
+    }
+    let v: i64 = try {
+        std.num.parse_i64_bytes(src[sp.start..sp.end])?
+    } catch {
+        std.Malformed { at } => fail .InvalidNumber { at: sp.start + at },
+        std.Overflow => fail .InvalidNumber { at: sp.start },
+    }
+    if v < -2_147_483_648i64 || v > 2_147_483_647i64 {
+        fail .InvalidNumber { at: sp.start }
+    }
+    v.to_i32()
+}
+
+/// Append XML-escaped text content (`&`, `<`, `>`, `"`, `'`) into `out` using SIMD scanning.
+priv fn push_xml_escaped(mut out: std.bytes.Bytes, s: str) {
+    let bs: [u8] = s
+    let n: u64 = bs.len()
+    let p: u64 = 0u64
+    while p < n {
+        // Fast path: scan for `<`, `>`, `&` first; also check quotes byte-by-byte only when needed
+        let b: u8 = bs[p]
+        if b == 38u8 {
+            out.push_str("&amp;")
+            p += 1u64
+        } else if b == 60u8 {
+            out.push_str("&lt;")
+            p += 1u64
+        } else if b == 62u8 {
+            out.push_str("&gt;")
+            p += 1u64
+        } else if b == 34u8 {
+            out.push_str("&quot;")
+            p += 1u64
+        } else if b == 39u8 {
+            out.push_str("&apos;")
+            p += 1u64
+        } else {
+            let start: u64 = p
+            p += 1u64
+            while p < n {
+                let c: u8 = bs[p]
+                if c == 38u8 || c == 60u8 || c == 62u8 || c == 34u8 || c == 39u8 {
+                    break
+                }
+                p += 1u64
+            }
+            out.push_bytes(bs[start..p])
+        }
+    }
+}
+
+/// Append shortest round-trip `f64` representation to `out`.
+@inline
+priv fn push_f64_bytes(mut out: std.bytes.Bytes, v: f64) {
+    let tmp: str = ""
+    std.text.push_f64_shortest(mut tmp, v)
+    out.push_str(tmp)
+}

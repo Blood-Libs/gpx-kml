@@ -1,0 +1,68 @@
+/// Zero-allocation error diagnostics for GPX 1.1/1.0, OGC KML 2.2, Garmin TCX,
+/// ISO-8601 timestamp, and geospatial operations.
+namespace gpx_kml
+
+/// Unified zero-allocation error type for all `gpx_kml` parsing, serialization, and validation operations.
+@derive(Copy, Eq, Show)
+pub enum GpxKmlError {
+    /// Input buffer or string is empty or contains no XML root element.
+    EmptyInput,
+    /// Unexpected end of input while scanning XML at byte offset `at`.
+    UnexpectedEof { pub at: u64 },
+    /// Malformed XML syntax (tag, attribute, comment, CDATA, PI, or DOCTYPE) at byte offset `at`.
+    MalformedXml { pub at: u64 },
+    /// Input contains invalid UTF-8 byte sequence at byte offset `at`.
+    InvalidUtf8 { pub at: u64 },
+    /// Invalid or unrecognized XML character/entity reference at byte offset `at`.
+    InvalidEntity { pub at: u64 },
+    /// Unexpected XML root element (expected `gpx`, `kml`, or `TrainingCenterDatabase`) at byte offset `at`.
+    InvalidRootElement { pub at: u64 },
+    /// Unsupported or unknown GPX `version` attribute (only `"1.0"` and `"1.1"` are supported) at byte offset `at`.
+    UnsupportedGpxVersion { pub at: u64 },
+    /// Required XML attribute (such as `version`, `lat`, `lon`, `href`, `id`, `domain`, or `minlat`) is missing at byte offset `at`.
+    MissingAttribute { pub at: u64 },
+    /// Disallowed or unexpected child element inside a structured element at byte offset `at`.
+    InvalidChildElement { pub at: u64 },
+    /// Closing XML tag does not match the currently open element at byte offset `at`.
+    MismatchedClosingTag { pub at: u64 },
+    /// Numeric field (`f64`, `i32`, `u16`, `u32`, `u64`) failed to parse or overflowed at byte offset `at`.
+    InvalidNumber { pub at: u64 },
+    /// Coordinate is non-finite or outside valid WGS84 geographic bounds.
+    CoordinateOutOfBounds { pub lat: f64, pub lon: f64 },
+    /// Bounding box has non-finite values or inverted min/max bounds at byte offset `at`.
+    InvalidBounds { pub at: u64 },
+    /// Timestamp does not conform to GPX/TCX ISO-8601 date-time syntax or calendar bounds at byte offset `at`.
+    InvalidTimestamp { pub at: u64 },
+    /// Non-empty text content was required for an XML element at byte offset `at`.
+    EmptyTextElement { pub at: u64 },
+    /// Email address is missing `@` or contains multiple `@` characters at byte offset `at`.
+    InvalidEmail { pub at: u64 },
+    /// Malformed KML geometry or coordinate tuple at byte offset `at`.
+    InvalidGeometry { pub at: u64 },
+    /// XML element nesting exceeded the maximum safe depth limit at byte offset `at`.
+    NestingLimitExceeded { pub at: u64 },
+}
+
+/// Format a `GpxKmlError` into a concise human-readable message.
+pub fn GpxKmlError.format(e: GpxKmlError) -> str {
+    match e {
+        .EmptyInput => "input is empty",
+        .UnexpectedEof { at } => "unexpected end of input at byte offset ${at}",
+        .MalformedXml { at } => "malformed XML syntax at byte offset ${at}",
+        .InvalidUtf8 { at } => "invalid UTF-8 sequence at byte offset ${at}",
+        .InvalidEntity { at } => "invalid XML entity or character reference at byte offset ${at}",
+        .InvalidRootElement { at } => "unexpected XML root element at byte offset ${at}",
+        .UnsupportedGpxVersion { at } => "unsupported GPX version at byte offset ${at}",
+        .MissingAttribute { at } => "missing required XML attribute at byte offset ${at}",
+        .InvalidChildElement { at } => "unexpected child element at byte offset ${at}",
+        .MismatchedClosingTag { at } => "mismatched XML closing tag at byte offset ${at}",
+        .InvalidNumber { at } => "invalid numeric value at byte offset ${at}",
+        .CoordinateOutOfBounds { lat, lon } => "coordinate out of bounds: lat=${lat}, lon=${lon}",
+        .InvalidBounds { at } => "invalid geographic bounding box at byte offset ${at}",
+        .InvalidTimestamp { at } => "invalid ISO-8601 timestamp at byte offset ${at}",
+        .EmptyTextElement { at } => "required text element is empty at byte offset ${at}",
+        .InvalidEmail { at } => "invalid email address at byte offset ${at}",
+        .InvalidGeometry { at } => "invalid KML geometry or coordinate tuple at byte offset ${at}",
+        .NestingLimitExceeded { at } => "XML nesting limit exceeded at byte offset ${at}",
+    }
+}

@@ -1,0 +1,201 @@
+/// Comprehensive tests for OGC KML 2.2 (Point, LineString, Polygon with inner rings,
+/// MultiGeometry, nested Folders, CDATA, round-trip) and Garmin TCX (multi-activity,
+/// laps, heart rate, cadence, watts, indoor trackpoints).
+namespace gpx_kml
+
+test "kml: full OGC KML 2.2 Document with Folder, Point, LineString, Polygon, MultiGeometry, and round-trip" {
+    let xml: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        .concat("<kml xmlns=\"http://www.opengis.net/kml/2.2\">\n")
+        .concat("  <Document id=\"doc-1\">\n")
+        .concat("    <name>National Park Map</name>\n")
+        .concat("    <description><![CDATA[<b>Protected Area</b> & Trails]]></description>\n")
+        .concat("    <Style id=\"trailStyle\"><LineStyle><color>ff0000ff</color></LineStyle></Style>\n")
+        .concat("    <Folder id=\"f-1\">\n")
+        .concat("      <name>Peaks</name>\n")
+        .concat("      <Folder>\n")
+        .concat("        <name>Sub-Peaks</name>\n")
+        .concat("        <Placemark id=\"pm-pt\">\n")
+        .concat("          <name>Summit</name>\n")
+        .concat("          <styleUrl>#trailStyle</styleUrl>\n")
+        .concat("          <visibility>1</visibility>\n")
+        .concat("          <Point>\n")
+        .concat("            <extrude>1</extrude>\n")
+        .concat("            <altitudeMode>absolute</altitudeMode>\n")
+        .concat("            <coordinates>-122.0822035425683,37.42228990140251,1420.5</coordinates>\n")
+        .concat("          </Point>\n")
+        .concat("        </Placemark>\n")
+        .concat("      </Folder>\n")
+        .concat("    </Folder>\n")
+        .concat("    <Placemark>\n")
+        .concat("      <name>Ridge Trail</name>\n")
+        .concat("      <LineString>\n")
+        .concat("        <tessellate>1</tessellate>\n")
+        .concat("        <altitudeMode>clampToGround</altitudeMode>\n")
+        .concat("        <coordinates>\n")
+        .concat("          -122.364383,37.824664,0\n")
+        .concat("          -122.364152,37.824322,12.5\n")
+        .concat("          -122.363900,37.824100\n")
+        .concat("        </coordinates>\n")
+        .concat("      </LineString>\n")
+        .concat("    </Placemark>\n")
+        .concat("    <Placemark>\n")
+        .concat("      <name>Park Zone with Lake Hole</name>\n")
+        .concat("      <Polygon>\n")
+        .concat("        <extrude>0</extrude>\n")
+        .concat("        <altitudeMode>relativeToGround</altitudeMode>\n")
+        .concat("        <outerBoundaryIs><LinearRing><coordinates>\n")
+        .concat("          -46.70,-23.60,100 -46.60,-23.60,100 -46.60,-23.50,100 -46.70,-23.50,100 -46.70,-23.60,100\n")
+        .concat("        </coordinates></LinearRing></outerBoundaryIs>\n")
+        .concat("        <innerBoundaryIs><LinearRing><coordinates>\n")
+        .concat("          -46.66,-23.56,100 -46.64,-23.56,100 -46.64,-23.54,100 -46.66,-23.54,100 -46.66,-23.56,100\n")
+        .concat("        </coordinates></LinearRing></innerBoundaryIs>\n")
+        .concat("      </Polygon>\n")
+        .concat("    </Placemark>\n")
+        .concat("    <Placemark>\n")
+        .concat("      <name>Composite Site</name>\n")
+        .concat("      <MultiGeometry>\n")
+        .concat("        <Point><coordinates>10.5,47.5</coordinates></Point>\n")
+        .concat("        <LineString><coordinates>10.5,47.5 10.6,47.6</coordinates></LineString>\n")
+        .concat("      </MultiGeometry>\n")
+        .concat("    </Placemark>\n")
+        .concat("  </Document>\n")
+        .concat("</kml>")
+
+    let doc: KmlDocument = parse_kml_str(xml)?
+    assert doc.id == .Some("doc-1")
+    assert doc.name == .Some("National Park Map")
+    assert doc.description == .Some("<b>Protected Area</b> & Trails")
+    assert doc.folders.len() == 1u64
+    assert doc.folders[0u64].folders.len() == 1u64
+    let pm_pt: Placemark = doc.folders[0u64].folders[0u64].placemarks[0u64]
+    assert pm_pt.id == .Some("pm-pt")
+    assert pm_pt.style_url == .Some("#trailStyle")
+    assert pm_pt.visibility == .Some(true)
+    let .Some(.Point(pt)) = pm_pt.geometry else { assert false; return }
+    assert (pt.coord.lon - (-122.0822035425683)).abs() < 1.0e-12
+    assert (pt.coord.lat - 37.42228990140251).abs() < 1.0e-12
+    assert pt.coord.alt == .Some(1420.5)
+    assert pt.extrude
+    assert pt.altitude_mode == .Some(.Absolute)
+
+    assert doc.placemarks.len() == 3u64
+    let .Some(.LineString(ls)) = doc.placemarks[0u64].geometry else { assert false; return }
+    assert ls.coords.len() == 3u64
+    assert ls.coords[1u64].alt == .Some(12.5)
+    assert ls.coords[2u64].alt.is_none()
+    assert ls.tessellate
+
+    let .Some(.Polygon(poly)) = doc.placemarks[1u64].geometry else { assert false; return }
+    assert poly.outer_ring.len() == 5u64
+    assert poly.inner_rings.len() == 1u64
+    assert poly.inner_rings[0u64].len() == 5u64
+    assert poly.altitude_mode == .Some(.RelativeToGround)
+
+    let .Some(.MultiGeometry(mg)) = doc.placemarks[2u64].geometry else { assert false; return }
+    assert mg.len() == 2u64
+
+    // Full KML round-trip
+    let written: str = write_kml(doc)
+    let rt: KmlDocument = parse_kml_str(written)?
+    assert rt == doc
+}
+
+test "kml: bare Placemark without Document and error paths" {
+    let bare: KmlDocument = parse_kml_str("<kml><Placemark><name>Solo</name><Point><coordinates>2.3522,48.8566</coordinates></Point></Placemark></kml>")?
+    assert bare.placemarks.len() == 1u64
+    assert bare.placemarks[0u64].name == .Some("Solo")
+
+    // Invalid coordinate tuple (missing lat)
+    assert (try parse_kml_coordinates("10.5")).is_err()
+    // Too many commas
+    assert (try parse_kml_coordinates("10.5,47.5,100,999")).is_err()
+    // Out-of-range latitude
+    assert (try parse_kml_coordinates("10.5,95.0")).is_err()
+    // Wrong root
+    assert (try parse_kml_str("<gpx version=\"1.1\"/>")) is .Err(.InvalidRootElement { .. })
+}
+
+test "tcx: Garmin TrainingCenterDatabase with multi-lap HR, cadence, watts, and indoor trackpoint" {
+    let xml: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        .concat("<TrainingCenterDatabase xmlns=\"http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2\" xmlns:ns3=\"http://www.garmin.com/xmlschemas/ActivityExtension/v2\">\n")
+        .concat("  <Activities>\n")
+        .concat("    <Activity Sport=\"Biking\">\n")
+        .concat("      <Id>2025-09-01T07:00:00Z</Id>\n")
+        .concat("      <Notes>Threshold intervals</Notes>\n")
+        .concat("      <Lap StartTime=\"2025-09-01T07:00:00Z\">\n")
+        .concat("        <TotalTimeSeconds>120.0</TotalTimeSeconds>\n")
+        .concat("        <DistanceMeters>1050.5</DistanceMeters>\n")
+        .concat("        <MaximumSpeed>11.2</MaximumSpeed>\n")
+        .concat("        <Calories>42</Calories>\n")
+        .concat("        <AverageHeartRateBpm><Value>162</Value></AverageHeartRateBpm>\n")
+        .concat("        <MaximumHeartRateBpm><Value>178</Value></MaximumHeartRateBpm>\n")
+        .concat("        <Intensity>Active</Intensity>\n")
+        .concat("        <TriggerMethod>Manual</TriggerMethod>\n")
+        .concat("        <Track>\n")
+        .concat("          <Trackpoint>\n")
+        .concat("            <Time>2025-09-01T07:00:00Z</Time>\n")
+        .concat("            <Position><LatitudeDegrees>-23.5505</LatitudeDegrees><LongitudeDegrees>-46.6333</LongitudeDegrees></Position>\n")
+        .concat("            <AltitudeMeters>760.2</AltitudeMeters>\n")
+        .concat("            <DistanceMeters>0.0</DistanceMeters>\n")
+        .concat("            <HeartRateBpm><Value>155</Value></HeartRateBpm>\n")
+        .concat("            <Cadence>92</Cadence>\n")
+        .concat("            <Extensions><ns3:TPX><ns3:Speed>8.5</ns3:Speed><ns3:Watts>285</ns3:Watts></ns3:TPX></Extensions>\n")
+        .concat("          </Trackpoint>\n")
+        .concat("          <Trackpoint>\n")
+        .concat("            <Time>2025-09-01T07:01:00Z</Time>\n")
+        .concat("            <Position><LatitudeDegrees>-23.5455</LatitudeDegrees><LongitudeDegrees>-46.6333</LongitudeDegrees></Position>\n")
+        .concat("            <AltitudeMeters>775.0</AltitudeMeters>\n")
+        .concat("            <DistanceMeters>556.0</DistanceMeters>\n")
+        .concat("            <HeartRateBpm><Value>172</Value></HeartRateBpm>\n")
+        .concat("            <Extensions><ns3:TPX><ns3:RunCadence>95</ns3:RunCadence><ns3:Watts>310</ns3:Watts></ns3:TPX></Extensions>\n")
+        .concat("          </Trackpoint>\n")
+        .concat("          <Trackpoint>\n")
+        .concat("            <Time>2025-09-01T07:02:00Z</Time>\n")
+        .concat("            <HeartRateBpm><Value>168</Value></HeartRateBpm>\n")
+        .concat("            <Extensions><ns3:TPX><ns3:Watts>260</ns3:Watts></ns3:TPX></Extensions>\n")
+        .concat("          </Trackpoint>\n")
+        .concat("        </Track>\n")
+        .concat("      </Lap>\n")
+        .concat("    </Activity>\n")
+        .concat("  </Activities>\n")
+        .concat("</TrainingCenterDatabase>")
+
+    let acts: Vec<TcxActivity> = parse_tcx_str(xml)?
+    assert acts.len() == 1u64
+    let act: TcxActivity = acts[0u64]
+    assert act.sport == "Biking"
+    assert act.id == .Some("2025-09-01T07:00:00Z")
+    assert act.notes == .Some("Threshold intervals")
+    assert act.laps.len() == 1u64
+
+    let lap: TcxLap = act.laps[0u64]
+    assert lap.total_time_secs == .Some(120.0)
+    assert lap.distance_m == .Some(1050.5)
+    assert lap.calories == .Some(42u32)
+    assert lap.avg_heart_rate_bpm == .Some(162u16)
+    assert lap.max_heart_rate_bpm == .Some(178u16)
+    assert lap.intensity == .Some("Active")
+    assert lap.trackpoints.len() == 3u64
+
+    let tp0: TcxTrackpoint = lap.trackpoints[0u64]
+    assert tp0.lat == .Some(-23.5505)
+    assert tp0.lon == .Some(-46.6333)
+    assert tp0.altitude_m == .Some(760.2)
+    assert tp0.heart_rate_bpm == .Some(155u16)
+    assert tp0.cadence_rpm == .Some(92u16)
+    assert tp0.watts == .Some(285u16)
+    assert tp0.speed_mps == .Some(8.5)
+
+    let tp1: TcxTrackpoint = lap.trackpoints[1u64]
+    assert tp1.cadence_rpm == .Some(95u16)
+    assert tp1.watts == .Some(310u16)
+
+    // Indoor / GPS-dropout trackpoint without Position
+    let tp2: TcxTrackpoint = lap.trackpoints[2u64]
+    assert tp2.lat.is_none()
+    assert tp2.lon.is_none()
+    assert tp2.watts == .Some(260u16)
+
+    // Wrong root rejected
+    assert (try parse_tcx_str("<gpx version=\"1.1\"/>")) is .Err(.InvalidRootElement { .. })
+}

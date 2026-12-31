@@ -1,0 +1,351 @@
+/// Comprehensive unit, upstream-parity, error-handling, and round-trip tests for GPX 1.1 & 1.0.
+namespace gpx_kml
+
+test "gpx: minimal GPX 1.1 and 1.0 documents and version validation" {
+    let g11: Gpx = parse_gpx_str("<gpx version=\"1.1\" creator=\"unit test\"></gpx>")?
+    assert g11.version == .Gpx11
+    assert g11.creator == .Some("unit test")
+    assert g11.metadata.is_none()
+    assert g11.waypoints.is_empty()
+    assert g11.tracks.is_empty()
+    assert g11.routes.is_empty()
+
+    let g10: Gpx = parse_gpx_str("<gpx version='1.0'/>")?
+    assert g10.version == .Gpx10
+    assert g10.creator.is_none()
+
+    // Missing version fails
+    let no_ver: Result<Gpx, GpxKmlError> = try parse_gpx_str("<gpx></gpx>")
+    assert no_ver is .Err(.MissingAttribute { .. })
+
+    // Unsupported version 1.2 fails
+    let bad_ver: Result<Gpx, GpxKmlError> = try parse_gpx_str("<gpx version=\"1.2\"></gpx>")
+    assert bad_ver is .Err(.UnsupportedGpxVersion { .. })
+
+    // Wrong root element fails
+    let bad_root: Result<Gpx, GpxKmlError> = try parse_gpx_str("<kml></kml>")
+    assert bad_root is .Err(.InvalidRootElement { .. })
+}
+
+test "gpx: wikipedia example fixture and BOM + XML declaration" {
+    let xml: str = "\u{FEFF}<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\" ?>\n"
+        .concat("<gpx xmlns=\"http://www.topografix.com/GPX/1/1\" creator=\"Oregon 400t\" version=\"1.1\">\n")
+        .concat("  <metadata>\n")
+        .concat("    <link href=\"http://www.garmin.com\"><text>Garmin International</text></link>\n")
+        .concat("    <time>2009-10-17T22:58:43Z</time>\n")
+        .concat("  </metadata>\n")
+        .concat("  <trk>\n")
+        .concat("    <name>Example GPX Document</name>\n")
+        .concat("    <trkseg>\n")
+        .concat("      <trkpt lat=\"47.644548\" lon=\"-122.326897\"><ele>4.46</ele><time>2009-10-17T18:37:26Z</time></trkpt>\n")
+        .concat("      <trkpt lat=\"47.644548\" lon=\"-122.326897\"><ele>4.94</ele><time>2009-10-17T18:37:31Z</time></trkpt>\n")
+        .concat("      <trkpt lat=\"47.644548\" lon=\"-122.326897\"><ele>6.87</ele><time>2009-10-17T18:37:34Z</time></trkpt>\n")
+        .concat("    </trkseg>\n")
+        .concat("  </trk>\n")
+        .concat("</gpx>")
+
+    let gpx: Gpx = parse_gpx_str(xml)?
+    assert gpx.version == .Gpx11
+    assert gpx.creator == .Some("Oregon 400t")
+    let .Some(meta) = gpx.metadata else { assert false; return }
+    assert meta.time == .Some(IsoTimestamp.from_ymd_hms(2009u64, 10u64, 17u64, 22u64, 58u64, 43u64, 0u32)?)
+    assert meta.links.len() == 1u64
+    assert meta.links[0u64].href == "http://www.garmin.com"
+    assert meta.links[0u64].text == .Some("Garmin International")
+
+    assert gpx.tracks.len() == 1u64
+    assert gpx.tracks[0u64].name == .Some("Example GPX Document")
+    assert gpx.tracks[0u64].segments.len() == 1u64
+    let pts: [Waypoint] = gpx.tracks[0u64].segments[0u64].points.view_of()
+    assert pts.len() == 3u64
+    assert pts[0u64].elevation == .Some(4.46)
+    assert pts[1u64].elevation == .Some(4.94)
+    assert pts[2u64].elevation == .Some(6.87)
+}
+
+test "gpx: full GPX 1.1 metadata, author, copyright, links, bounds, waypoints, routes, and accuracy" {
+    let xml: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        .concat("<gpx version=\"1.1\" creator=\"Blood GPX &amp; KML\" xmlns=\"http://www.topografix.com/GPX/1/1\" xmlns:gpxtpx=\"http://www.garmin.com/xmlschemas/TrackPointExtension/v1\">\n")
+        .concat("  <metadata>\n")
+        .concat("    <name>Alpine &amp; Ridge Trail</name>\n")
+        .concat("    <desc>Trail with &lt;steep&gt; climbs &quot;A&quot; &apos;B&apos; &#65;&#x42;</desc>\n")
+        .concat("    <author>\n")
+        .concat("      <name>Jane Doe</name>\n")
+        .concat("      <email id=\"jane.doe\" domain=\"example.org\"/>\n")
+        .concat("      <link href=\"https://example.org/jane\"><text>Profile</text><type>text/html</type></link>\n")
+        .concat("    </author>\n")
+        .concat("    <copyright author=\"OpenStreetMap contributors\">\n")
+        .concat("      <year>2025</year>\n")
+        .concat("      <license>https://www.openstreetmap.org/copyright</license>\n")
+        .concat("    </copyright>\n")
+        .concat("    <link href=\"https://example.org/trail\"><text>Trail Map</text></link>\n")
+        .concat("    <time>2025-08-16T04:03:33.735Z</time>\n")
+        .concat("    <keywords>alpine, hiking</keywords>\n")
+        .concat("    <bounds minlat=\"45.487064\" minlon=\"-74.031837\" maxlat=\"45.701225\" maxlon=\"-73.586273\"/>\n")
+        .concat("  </metadata>\n")
+        .concat("  <wpt lat=\"38.8977\" lon=\"-77.0365\">\n")
+        .concat("    <ele>16.5</ele>\n")
+        .concat("    <time>2025-08-16T05:00:00+02:00</time>\n")
+        .concat("    <geoidheight>-31.4</geoidheight>\n")
+        .concat("    <name>Start Gate</name>\n")
+        .concat("    <cmt>Check gear</cmt>\n")
+        .concat("    <desc>Main trailhead</desc>\n")
+        .concat("    <src>Garmin GPSMAP</src>\n")
+        .concat("    <link href=\"https://example.org/wpt\"/>\n")
+        .concat("    <sym>Flag, Blue</sym>\n")
+        .concat("    <type>trailhead</type>\n")
+        .concat("    <fix>dgps</fix>\n")
+        .concat("    <sat>11</sat>\n")
+        .concat("    <hdop>1.2</hdop>\n")
+        .concat("    <vdop>2.1</vdop>\n")
+        .concat("    <pdop>2.4</pdop>\n")
+        .concat("    <ageofdgpsdata>1.5</ageofdgpsdata>\n")
+        .concat("    <dgpsid>42</dgpsid>\n")
+        .concat("  </wpt>\n")
+        .concat("  <rte>\n")
+        .concat("    <name>Ridge Route</name>\n")
+        .concat("    <number>7</number>\n")
+        .concat("    <type>hiking</type>\n")
+        .concat("    <rtept lat=\"45.50\" lon=\"-74.00\"><ele>120.0</ele><name>Turn 1</name></rtept>\n")
+        .concat("    <rtept lat=\"45.55\" lon=\"-73.95\"><ele>240.0</ele><fix>custom_rtk</fix></rtept>\n")
+        .concat("  </rte>\n")
+        .concat("  <trk>\n")
+        .concat("    <name>Morning Loop</name>\n")
+        .concat("    <number>3</number>\n")
+        .concat("    <type>running</type>\n")
+        .concat("    <trkseg>\n")
+        .concat("      <trkpt lat=\"45.501\" lon=\"-74.001\">\n")
+        .concat("        <ele>125.0</ele>\n")
+        .concat("        <time>2025-08-16T06:00:00Z</time>\n")
+        .concat("        <fix>3d</fix>\n")
+        .concat("        <extensions>\n")
+        .concat("          <gpxtpx:TrackPointExtension>\n")
+        .concat("            <gpxtpx:atemp>18.5</gpxtpx:atemp>\n")
+        .concat("            <gpxtpx:hr>156</gpxtpx:hr>\n")
+        .concat("            <gpxtpx:cad>89</gpxtpx:cad>\n")
+        .concat("          </gpxtpx:TrackPointExtension>\n")
+        .concat("        </extensions>\n")
+        .concat("      </trkpt>\n")
+        .concat("      <trkpt lat=\"45.502\" lon=\"-74.002\"><ele/><name><![CDATA[]]></name></trkpt>\n")
+        .concat("    </trkseg>\n")
+        .concat("  </trk>\n")
+        .concat("</gpx>")
+
+    let gpx: Gpx = parse_gpx_str(xml)?
+    assert gpx.creator == .Some("Blood GPX & KML")
+    let .Some(meta) = gpx.metadata else { assert false; return }
+    assert meta.name == .Some("Alpine & Ridge Trail")
+    assert meta.description == .Some("Trail with <steep> climbs \"A\" 'B' AB")
+    let .Some(auth) = meta.author else { assert false; return }
+    assert auth.name == .Some("Jane Doe")
+    assert auth.email == .Some("jane.doe@example.org")
+    let .Some(cr) = meta.copyright else { assert false; return }
+    assert cr.author == .Some("OpenStreetMap contributors")
+    assert cr.year == .Some(2025i32)
+    assert cr.license == .Some("https://www.openstreetmap.org/copyright")
+    assert meta.time == .Some(IsoTimestamp.from_ymd_hms(2025u64, 8u64, 16u64, 4u64, 3u64, 33u64, 735_000_000u32)?)
+    let .Some(bnd) = meta.bounds else { assert false; return }
+    assert (bnd.min_lat - 45.487064).abs() < 1.0e-9
+    assert (bnd.max_lon - (-73.586273)).abs() < 1.0e-9
+
+    assert gpx.waypoints.len() == 1u64
+    let w0: Waypoint = gpx.waypoints[0u64]
+    assert (w0.lat - 38.8977).abs() < 1.0e-9
+    assert (w0.lon - (-77.0365)).abs() < 1.0e-9
+    assert w0.elevation == .Some(16.5)
+    // +02:00 offset normalized to UTC (03:00:00Z)
+    assert w0.time == .Some(IsoTimestamp.from_ymd_hms(2025u64, 8u64, 16u64, 3u64, 0u64, 0u64, 0u32)?)
+    assert w0.geoidheight == .Some(-31.4)
+    assert w0.fix == .Some(.Dgps)
+    assert w0.sat == .Some(11u64)
+    assert w0.hdop == .Some(1.2)
+    assert w0.vdop == .Some(2.1)
+    assert w0.pdop == .Some(2.4)
+    assert w0.age_of_dgps_data == .Some(1.5)
+    assert w0.dgpsid == .Some(42u16)
+
+    assert gpx.routes.len() == 1u64
+    assert gpx.routes[0u64].number == .Some(7u32)
+    assert gpx.routes[0u64].points[1u64].fix == .Some(.Other("custom_rtk"))
+
+    assert gpx.tracks.len() == 1u64
+    assert gpx.tracks[0u64].number == .Some(3u32)
+    let tp0: Waypoint = gpx.tracks[0u64].segments[0u64].points[0u64]
+    assert tp0.fix == .Some(.Fix3d)
+    assert tp0.heart_rate == .Some(156u16)
+    assert tp0.cadence == .Some(89u16)
+    assert tp0.temperature == .Some(18.5)
+    let tp1: Waypoint = gpx.tracks[0u64].segments[0u64].points[1u64]
+    assert tp1.elevation.is_none()
+    assert tp1.name == .Some("")
+
+    // Full GPX 1.1 round-trip
+    let written: str = write_gpx(gpx)?
+    let rt: Gpx = parse_gpx_str(written)?
+    assert rt == gpx
+}
+
+test "gpx: GPX 1.0 top-level metadata, speed, nested extensions, and round-trip" {
+    let xml: str = "<gpx version=\"1.0\" creator=\"legacy-gps\" xmlns:locus=\"http://www.locusmap.eu\">\n"
+        .concat("  <name>Legacy GPX 1.0</name>\n")
+        .concat("  <desc>Old export</desc>\n")
+        .concat("  <author>Alice</author>\n")
+        .concat("  <email>alice@example.com</email>\n")
+        .concat("  <url>https://example.com</url>\n")
+        .concat("  <urlname>Homepage</urlname>\n")
+        .concat("  <time>2016-03-27T18:57:55Z</time>\n")
+        .concat("  <keywords>legacy</keywords>\n")
+        .concat("  <bounds minlat=\"45.4\" minlon=\"-74.1\" maxlat=\"45.7\" maxlon=\"-73.5\"></bounds>\n")
+        .concat("  <wpt lat=\"-23.5505\" lon=\"-46.6333\"><speed>12.5</speed><fix>2d</fix></wpt>\n")
+        .concat("  <trk>\n")
+        .concat("    <extensions>\n")
+        .concat("      <line><extensions><locus:lsWidth>6.0</locus:lsWidth></extensions></line>\n")
+        .concat("    </extensions>\n")
+        .concat("    <trkseg><trkpt lat=\"2.00742\" lon=\"2.286288\"><ele>1375.85</ele></trkpt></trkseg>\n")
+        .concat("  </trk>\n")
+        .concat("</gpx>")
+
+    let gpx: Gpx = parse_gpx_str(xml)?
+    assert gpx.version == .Gpx10
+    let .Some(meta) = gpx.metadata else { assert false; return }
+    assert meta.name == .Some("Legacy GPX 1.0")
+    let .Some(auth) = meta.author else { assert false; return }
+    assert auth.name == .Some("Alice")
+    assert auth.email == .Some("alice@example.com")
+    let .Some(lk) = auth.link else { assert false; return }
+    assert lk.href == "https://example.com"
+    assert lk.text == .Some("Homepage")
+    assert gpx.waypoints[0u64].speed == .Some(12.5)
+    assert gpx.waypoints[0u64].fix == .Some(.Fix2d)
+
+    // GPX 1.0 round-trip
+    let written: str = write_gpx(gpx)?
+    let rt: Gpx = parse_gpx_str(written)?
+    assert rt == gpx
+}
+
+test "gpx: strict rejection of malformed XML, bad coordinates, bad timestamps, and bad nesting" {
+    // badcharacter.xml from upstream
+    let r_badchar: Result<Gpx, GpxKmlError> = try parse_gpx_str("<xml∂></xml>")
+    assert r_badchar.is_err()
+
+    // Double closing tag after extensions (georust/gpx regression)
+    let dbl_close: str = "<gpx version=\"1.0\"><trk><extensions><a/></extensions></extensions></trk></gpx>"
+    let r_dbl: Result<Gpx, GpxKmlError> = try parse_gpx_str(dbl_close)
+    assert r_dbl is .Err(.MismatchedClosingTag { .. })
+
+    // Mismatched closing tag inside nested extensions (georust/gpx regression)
+    let bad_ext: str = "<gpx version=\"1.1\"><trk><extensions><a></extensions></a></extensions></trk></gpx>"
+    let r_ext: Result<Gpx, GpxKmlError> = try parse_gpx_str(bad_ext)
+    assert r_ext is .Err(.MismatchedClosingTag { .. })
+
+    // Latitude / longitude bounds (including lon == 180.0 exclusive upper bound)
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><wpt lat=\"-90.1\" lon=\"0.0\"/></gpx>")) is .Err(.CoordinateOutOfBounds { .. })
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><wpt lat=\"90.1\" lon=\"0.0\"/></gpx>")) is .Err(.CoordinateOutOfBounds { .. })
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><wpt lat=\"0.0\" lon=\"-180.1\"/></gpx>")) is .Err(.CoordinateOutOfBounds { .. })
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><wpt lat=\"0.0\" lon=\"180.0\"/></gpx>")) is .Err(.CoordinateOutOfBounds { .. })
+
+    // Inverted bounds
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><metadata><bounds minlat=\"10\" maxlat=\"5\" minlon=\"0\" maxlon=\"1\"/></metadata></gpx>")) is .Err(.InvalidBounds { .. })
+
+    // Invalid XML entity
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><metadata><name>&unknown;</name></metadata></gpx>")) is .Err(.InvalidEntity { .. })
+
+    // Invalid timestamps (date-only, hour 25, 2-digit year, non-leap Feb 29)
+    assert (try IsoTimestamp.parse("2001-10-26")) is .Err(.InvalidTimestamp { .. })
+    assert (try IsoTimestamp.parse("2001-10-26T25:32:52+02:00")) is .Err(.InvalidTimestamp { .. })
+    assert (try IsoTimestamp.parse("01-10-26T21:32")) is .Err(.InvalidTimestamp { .. })
+    assert (try IsoTimestamp.parse("2023-02-29T12:00:00Z")) is .Err(.InvalidTimestamp { .. })
+    // Valid leap-year Feb 29 + no-seconds + no-offset forms
+    assert (try IsoTimestamp.parse("2024-02-29T12:00:00Z")).is_ok()
+    assert (try IsoTimestamp.parse("2001-10-26T21:32")).is_ok()
+    assert (try IsoTimestamp.parse("2021-10-10T09:55:20.952")).is_ok()
+
+    // Invalid UTF-8 bytes
+    let bad_utf8: [u8; 4] = [0xFFu8, 0xFEu8, 0x3Cu8, 0x3Eu8]
+    assert (try parse_gpx(bad_utf8)) is .Err(.InvalidUtf8 { .. })
+
+    // Invalid numeric character references (NUL, surrogate, out of Unicode range, unclosed)
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><metadata><name>&#0;</name></metadata></gpx>")) is .Err(.InvalidEntity { .. })
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><metadata><name>&#xD800;</name></metadata></gpx>")) is .Err(.InvalidEntity { .. })
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><metadata><name>&#x110000;</name></metadata></gpx>")) is .Err(.InvalidEntity { .. })
+    assert (try parse_gpx_str("<gpx version=\"1.1\"><metadata><name>A & B</name></metadata></gpx>")) is .Err(.InvalidEntity { .. })
+
+    // Invalid email on GPX 1.1 write
+    let bad_gpx: Gpx = Gpx.new(.Gpx11)
+    let m: Metadata = Metadata.empty()
+    let p: Person = Person.empty()
+    p.email = .Some("no-at-sign.example.com")
+    m.author = .Some(move p)
+    bad_gpx.metadata = .Some(move m)
+    assert (try write_gpx(bad_gpx)) is .Err(.InvalidEmail { .. })
+}
+
+test "gpx: upstream with_accuracy, comments, DOCTYPE, 4-byte UTF-8 char refs, self-closing tags, and depth guard" {
+    let xml: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        .concat("<!DOCTYPE gpx PUBLIC \"-//TOPOGRAFIX//GPX 1.1//EN\" \"gpx.xsd\">\n")
+        .concat("<!-- Leading comment -->\n")
+        .concat("<gpx version = '1.1' creator = 'BuildGPX_2017.05'>\n")
+        .concat("  <metadata><name>Peak &#x1F3D4; &#x00E9;</name><copyright author='OSM'/></metadata>\n")
+        .concat("  <wpt lat='0.0' lon='0.0'/>\n")
+        .concat("  <rte/>\n")
+        .concat("  <trk>\n")
+        .concat("    <name>Cycling</name>\n")
+        .concat("    <trkseg/>\n")
+        .concat("    <trkseg>\n")
+        .concat("      <trkpt lat=\"51.120586\" lon=\"3.779642\">\n")
+        .concat("        <ele><!-- inline comment -->50.3</ele>\n")
+        .concat("        <time>2017-04-12T17:00:36.000Z</time>\n")
+        .concat("        <fix>dgps</fix><sat>4</sat><hdop>5</hdop><vdop>6.2</vdop><pdop>728</pdop><ageofdgpsdata>1</ageofdgpsdata><dgpsid>3</dgpsid>\n")
+        .concat("      </trkpt>\n")
+        .concat("      <trkpt lat=\"51.130122\" lon=\"3.773967\">\n")
+        .concat("        <fix>something_not_in_the_spec</fix>\n")
+        .concat("      </trkpt>\n")
+        .concat("    </trkseg>\n")
+        .concat("  </trk>\n")
+        .concat("</gpx>")
+
+    let gpx: Gpx = parse_gpx_str(xml)?
+    let .Some(meta) = gpx.metadata else { assert false; return }
+    assert meta.name == .Some("Peak 🏔 é")
+    assert gpx.waypoints.len() == 1u64
+    assert gpx.routes.len() == 1u64
+    assert gpx.tracks[0u64].segments.len() == 2u64
+    let p0: Waypoint = gpx.tracks[0u64].segments[1u64].points[0u64]
+    assert p0.elevation == .Some(50.3)
+    assert p0.fix == .Some(.Dgps)
+    assert p0.sat == .Some(4u64)
+    assert p0.hdop == .Some(5.0)
+    assert p0.vdop == .Some(6.2)
+    assert p0.pdop == .Some(728.0)
+    assert p0.age_of_dgps_data == .Some(1.0)
+    assert p0.dgpsid == .Some(3u16)
+    assert gpx.tracks[0u64].segments[1u64].points[1u64].fix == .Some(.Other("something_not_in_the_spec"))
+
+    // Pre-1970 and fractional/offset timestamps
+    let t_pre: IsoTimestamp = IsoTimestamp.parse("1969-12-31T23:59:59Z")?
+    assert t_pre.unix_secs == -1i64
+    assert t_pre.format() == "1969-12-31T23:59:59Z"
+    let t_off: IsoTimestamp = IsoTimestamp.parse("1996-12-19T16:39:57-08:00")?
+    assert t_off == IsoTimestamp.from_ymd_hms(1996u64, 12u64, 20u64, 0u64, 39u64, 57u64, 0u32)?
+    let t_frac: IsoTimestamp = IsoTimestamp.parse("2001-10-26T21:32:52.12679")?
+    assert t_frac.nanos == 126_790_000u32
+    assert t_frac.format() == "2001-10-26T21:32:52.12679Z"
+
+    // Nesting limit protection inside extensions (> 128 levels)
+    let deep: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2048u64)
+    deep.push_str("<gpx version=\"1.1\"><extensions>")
+    for _ in 0u64..140u64 {
+        deep.push_str("<a>")
+    }
+    for _ in 0u64..140u64 {
+        deep.push_str("</a>")
+    }
+    deep.push_str("</extensions></gpx>")
+    assert (try parse_gpx(deep.view_of())) is .Err(.NestingLimitExceeded { .. })
+
+    // Error formatter smoke coverage
+    assert !GpxKmlError.EmptyInput.format().is_empty()
+    assert !(GpxKmlError.CoordinateOutOfBounds { lat: 99.0, lon: 0.0 }).format().is_empty()
+    assert !(GpxKmlError.NestingLimitExceeded { at: 42u64 }).format().is_empty()
+}

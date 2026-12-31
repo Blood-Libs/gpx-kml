@@ -1,0 +1,1419 @@
+/// TopoGrafix GPX 1.1 & 1.0 streaming pull parser and XML serializer,
+/// including Garmin `TrackPointExtension` (`hr`, `cad`, `atemp`) extraction and round-trip.
+namespace gpx_kml
+
+/// Supported GPX specification versions.
+@derive(Copy, Eq, Show)
+pub enum GpxVersion {
+    /// GPX 1.0 (`http://www.topografix.com/GPX/1/0`).
+    Gpx10,
+    /// GPX 1.1 (`http://www.topografix.com/GPX/1/1`).
+    Gpx11,
+}
+
+/// Type of GPS fix (`fixType` in GPX 1.1 XSD).
+@derive(Eq, Show)
+pub enum Fix {
+    /// Receiver reported no fix (`"none"`).
+    NoFix,
+    /// 2D position fix (`"2d"`).
+    Fix2d,
+    /// 3D position + altitude fix (`"3d"`).
+    Fix3d,
+    /// Differential GPS fix (`"dgps"`).
+    Dgps,
+    /// Military PPS fix (`"pps"`).
+    Pps,
+    /// Vendor-specific fix string outside the GPX 1.1 enumeration.
+    Other(str),
+}
+
+/// Hyperlink associated with GPX metadata, person, waypoint, track, or route.
+@derive(Eq, Show)
+pub struct Link {
+    /// Target URL (`href` attribute).
+    pub href: str,
+    /// Optional human-readable link text (`<text>`).
+    pub text: Option<str>,
+    /// Optional MIME type (`<type>`).
+    pub link_type: Option<str>,
+}
+
+/// Construct a `Link` with `href` and no `text` or `link_type`.
+pub fn Link.new(move href: str) -> Link {
+    Link { href, text: .None, link_type: .None }
+}
+
+/// Author or organization (`personType` in GPX 1.1).
+@derive(Eq, Show)
+pub struct Person {
+    /// Person or organization name.
+    pub name: Option<str>,
+    /// Email address (`id@domain` combined from `<email id="..." domain="..."/>` in GPX 1.1).
+    pub email: Option<str>,
+    /// Optional associated web link.
+    pub link: Option<Link>,
+}
+
+/// Construct an empty `Person`.
+pub fn Person.empty() -> Person {
+    Person { name: .None, email: .None, link: .None }
+}
+
+/// Return `true` when all `Person` fields are `.None`.
+pub fn Person.is_empty(p: Person) -> bool {
+    p.name.is_none() && p.email.is_none() && p.link.is_none()
+}
+
+/// Copyright holder, year, and license URL (`copyrightType` in GPX 1.1).
+@derive(Eq, Show)
+pub struct GpxCopyright {
+    /// Copyright holder (`author` attribute).
+    pub author: Option<str>,
+    /// Optional publication year (`<year>`).
+    pub year: Option<i32>,
+    /// Optional license URI (`<license>`).
+    pub license: Option<str>,
+}
+
+/// Construct an empty `GpxCopyright`.
+pub fn GpxCopyright.empty() -> GpxCopyright {
+    GpxCopyright { author: .None, year: .None, license: .None }
+}
+
+/// Document-level GPX metadata (`<metadata>` in GPX 1.1, top-level tags in GPX 1.0).
+@derive(Eq, Show)
+pub struct Metadata {
+    /// File title (`<name>`).
+    pub name: Option<str>,
+    /// File description (`<desc>`).
+    pub description: Option<str>,
+    /// Author information (`<author>`).
+    pub author: Option<Person>,
+    /// Copyright notice (`<copyright>`).
+    pub copyright: Option<GpxCopyright>,
+    /// External links (`<link>`).
+    pub links: Vec<Link>,
+    /// Creation timestamp (`<time>`).
+    pub time: Option<IsoTimestamp>,
+    /// Search keywords (`<keywords>`).
+    pub keywords: Option<str>,
+    /// Declared geographic bounding box (`<bounds>`).
+    pub bounds: Option<Bounds>,
+}
+
+/// Construct an empty `Metadata`.
+pub fn Metadata.empty() -> Metadata {
+    Metadata {
+        name: .None,
+        description: .None,
+        author: .None,
+        copyright: .None,
+        links: Vec.new<Link>(),
+        time: .None,
+        keywords: .None,
+        bounds: .None,
+    }
+}
+
+/// Return `true` when all `Metadata` fields are empty / `.None`.
+pub fn Metadata.is_empty(m: Metadata) -> bool {
+    m.name.is_none()
+        && m.description.is_none()
+        && m.author.is_none()
+        && m.copyright.is_none()
+        && m.links.is_empty()
+        && m.time.is_none()
+        && m.keywords.is_none()
+        && m.bounds.is_none()
+}
+
+/// A GPX waypoint, trackpoint (`<trkpt>`), or route point (`<rtept>`).
+@derive(Eq, Show)
+pub struct Waypoint {
+    /// Latitude in decimal degrees (`[-90.0, 90.0]`).
+    pub lat: f64,
+    /// Longitude in decimal degrees (`[-180.0, 180.0)`).
+    pub lon: f64,
+    /// Elevation in meters (`<ele>`).
+    pub elevation: Option<f64>,
+    /// Speed in meters per second (GPX 1.0 `<speed>`).
+    pub speed: Option<f64>,
+    /// UTC timestamp (`<time>`).
+    pub time: Option<IsoTimestamp>,
+    /// Height of geoid in meters above WGS84 (`<geoidheight>`).
+    pub geoidheight: Option<f64>,
+    /// GPS waypoint name (`<name>`).
+    pub name: Option<str>,
+    /// GPS comment (`<cmt>`).
+    pub comment: Option<str>,
+    /// Human description (`<desc>`).
+    pub description: Option<str>,
+    /// Data source (`<src>`).
+    pub source: Option<str>,
+    /// External links (`<link>`).
+    pub links: Vec<Link>,
+    /// GPS symbol name (`<sym>`).
+    pub symbol: Option<str>,
+    /// Waypoint classification (`<type>`).
+    pub point_type: Option<str>,
+    /// Type of GPS fix (`<fix>`).
+    pub fix: Option<Fix>,
+    /// Number of satellites used (`<sat>`).
+    pub sat: Option<u64>,
+    /// Horizontal dilution of precision (`<hdop>`).
+    pub hdop: Option<f64>,
+    /// Vertical dilution of precision (`<vdop>`).
+    pub vdop: Option<f64>,
+    /// Positional dilution of precision (`<pdop>`).
+    pub pdop: Option<f64>,
+    /// Seconds since last DGPS update (`<ageofdgpsdata>`).
+    pub age_of_dgps_data: Option<f64>,
+    /// DGPS station ID (`<dgpsid>`).
+    pub dgpsid: Option<u16>,
+    /// Heart rate in BPM from Garmin `TrackPointExtension` (`<gpxtpx:hr>`).
+    pub heart_rate: Option<u16>,
+    /// Cadence in RPM/SPM from Garmin `TrackPointExtension` (`<gpxtpx:cad>`).
+    pub cadence: Option<u16>,
+    /// Ambient temperature in °C from Garmin `TrackPointExtension` (`<gpxtpx:atemp>`).
+    pub temperature: Option<f64>,
+}
+
+/// Construct a minimal `Waypoint` at `(lat, lon)`.
+@inline
+pub fn Waypoint.new(lat: f64, lon: f64) -> Waypoint {
+    Waypoint {
+        lat,
+        lon,
+        elevation: .None,
+        speed: .None,
+        time: .None,
+        geoidheight: .None,
+        name: .None,
+        comment: .None,
+        description: .None,
+        source: .None,
+        links: Vec.new<Link>(),
+        symbol: .None,
+        point_type: .None,
+        fix: .None,
+        sat: .None,
+        hdop: .None,
+        vdop: .None,
+        pdop: .None,
+        age_of_dgps_data: .None,
+        dgpsid: .None,
+        heart_rate: .None,
+        cadence: .None,
+        temperature: .None,
+    }
+}
+
+/// Return the `(lat, lon, elevation)` coordinate of `w`.
+@inline
+pub fn Waypoint.coord(w: Waypoint) -> Coord {
+    Coord { lat: w.lat, lon: w.lon, alt: w.elevation }
+}
+
+/// A contiguous sequence of trackpoints (`<trkseg>`).
+@derive(Eq, Show)
+pub struct TrackSegment {
+    /// Ordered trackpoints in this segment.
+    pub points: Vec<Waypoint>,
+}
+
+/// Construct an empty `TrackSegment`.
+pub fn TrackSegment.new() -> TrackSegment {
+    TrackSegment { points: Vec.new<Waypoint>() }
+}
+
+/// A GPX track (`<trk>`) composed of one or more segments.
+@derive(Eq, Show)
+pub struct Track {
+    /// Track name (`<name>`).
+    pub name: Option<str>,
+    /// Track comment (`<cmt>`).
+    pub comment: Option<str>,
+    /// Track description (`<desc>`).
+    pub description: Option<str>,
+    /// Data source (`<src>`).
+    pub source: Option<str>,
+    /// External links (`<link>`).
+    pub links: Vec<Link>,
+    /// GPS track number (`<number>`).
+    pub number: Option<u32>,
+    /// Track classification (`<type>`).
+    pub track_type: Option<str>,
+    /// Contiguous track segments (`<trkseg>`).
+    pub segments: Vec<TrackSegment>,
+}
+
+/// Construct an empty `Track`.
+pub fn Track.new() -> Track {
+    Track {
+        name: .None,
+        comment: .None,
+        description: .None,
+        source: .None,
+        links: Vec.new<Link>(),
+        number: .None,
+        track_type: .None,
+        segments: Vec.new<TrackSegment>(),
+    }
+}
+
+/// A GPX route (`<rte>`) with ordered turn/navigation waypoints.
+@derive(Eq, Show)
+pub struct Route {
+    /// Route name (`<name>`).
+    pub name: Option<str>,
+    /// Route comment (`<cmt>`).
+    pub comment: Option<str>,
+    /// Route description (`<desc>`).
+    pub description: Option<str>,
+    /// Data source (`<src>`).
+    pub source: Option<str>,
+    /// External links (`<link>`).
+    pub links: Vec<Link>,
+    /// GPS route number (`<number>`).
+    pub number: Option<u32>,
+    /// Route classification (`<type>`).
+    pub route_type: Option<str>,
+    /// Ordered route points (`<rtept>`).
+    pub points: Vec<Waypoint>,
+}
+
+/// Construct an empty `Route`.
+pub fn Route.new() -> Route {
+    Route {
+        name: .None,
+        comment: .None,
+        description: .None,
+        source: .None,
+        links: Vec.new<Link>(),
+        number: .None,
+        route_type: .None,
+        points: Vec.new<Waypoint>(),
+    }
+}
+
+/// Root GPX document (`<gpx>`).
+@derive(Eq, Show)
+pub struct Gpx {
+    /// Specification version (`Gpx10` or `Gpx11`).
+    pub version: GpxVersion,
+    /// Creator application name or URL (`creator` attribute).
+    pub creator: Option<str>,
+    /// Optional document metadata.
+    pub metadata: Option<Metadata>,
+    /// Standalone waypoints (`<wpt>`).
+    pub waypoints: Vec<Waypoint>,
+    /// Recorded tracks (`<trk>`).
+    pub tracks: Vec<Track>,
+    /// Planned routes (`<rte>`).
+    pub routes: Vec<Route>,
+}
+
+/// Construct an empty `Gpx` document with the given `version`.
+pub fn Gpx.new(version: GpxVersion) -> Gpx {
+    Gpx {
+        version,
+        creator: .None,
+        metadata: .None,
+        waypoints: Vec.new<Waypoint>(),
+        tracks: Vec.new<Track>(),
+        routes: Vec.new<Route>(),
+    }
+}
+
+// --- Streaming GPX Parser ---
+
+/// Parse a GPX 1.1 or GPX 1.0 document from raw UTF-8 bytes without building an XML DOM.
+pub fn parse_gpx(bytes: [u8]) -> Gpx fails { GpxKmlError } {
+    let cur: XmlCursor = xml_init_cursor(bytes)?
+    let root: TagToken = next_tag(bytes, mut cur, false)?
+    if root.kind != .Start || !span_eq(bytes, root.local_name, "gpx") {
+        fail .InvalidRootElement { at: root.tag_at }
+    }
+
+    let version_opt: Option<GpxVersion> = .None
+    let creator: Option<str> = .None
+    let ac: AttrCursor = attr_cursor_of(root)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(bytes, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        if span_eq(bytes, aname, "version") {
+            if span_eq(bytes, aval, "1.1") {
+                version_opt = .Some(.Gpx11)
+            } else if span_eq(bytes, aval, "1.0") {
+                version_opt = .Some(.Gpx10)
+            } else {
+                fail .UnsupportedGpxVersion { at: aval.start }
+            }
+        } else if span_eq(bytes, aname, "creator") {
+            creator = .Some(decode_xml_span_to_str(bytes, aval)?)
+        }
+    }
+
+    let .Some(version) = version_opt else {
+        fail .MissingAttribute { at: root.tag_at }
+    }
+
+    let gpx: Gpx = Gpx {
+        version,
+        creator,
+        metadata: .None,
+        waypoints: Vec.new<Waypoint>(),
+        tracks: Vec.new<Track>(),
+        routes: Vec.new<Route>(),
+    }
+
+    if root.self_closing {
+        return gpx
+    }
+
+    // GPX 1.0 top-level metadata accumulators (folded into `gpx.metadata` on `</gpx>`)
+    let v10_name: Option<str> = .None
+    let v10_desc: Option<str> = .None
+    let v10_author: Option<str> = .None
+    let v10_email: Option<str> = .None
+    let v10_url: Option<str> = .None
+    let v10_urlname: Option<str> = .None
+    let v10_time: Option<IsoTimestamp> = .None
+    let v10_keywords: Option<str> = .None
+    let v10_bounds: Option<Bounds> = .None
+
+    while true {
+        let tok: TagToken = next_tag(bytes, mut cur, false)?
+        match tok.kind {
+            .End => {
+                if !spans_eq(bytes, tok.full_name, root.full_name) {
+                    fail .MismatchedClosingTag { at: tok.tag_at }
+                }
+                if version == .Gpx10 {
+                    let link_opt: Option<Link> = match v10_url {
+                        .Some(href) => .Some(Link { href, text: v10_urlname, link_type: .None }),
+                        .None => .None,
+                    }
+                    let person: Person = Person { name: v10_author, email: v10_email, link: link_opt }
+                    let author_opt: Option<Person> = if person.is_empty() { .None } else { .Some(move person) }
+                    let meta: Metadata = Metadata {
+                        name: v10_name,
+                        description: v10_desc,
+                        author: author_opt,
+                        copyright: .None,
+                        links: Vec.new<Link>(),
+                        time: v10_time,
+                        keywords: v10_keywords,
+                        bounds: v10_bounds,
+                    }
+                    if !meta.is_empty() {
+                        gpx.metadata = .Some(move meta)
+                    }
+                }
+                return gpx
+            },
+            .Eof => fail .UnexpectedEof { at: root.tag_at },
+            .Start => {
+                let lname: ByteSpan = tok.local_name
+                if span_eq(bytes, lname, "trk") {
+                    gpx.tracks.push(parse_track(bytes, mut cur, tok, version)?)
+                } else if span_eq(bytes, lname, "wpt") {
+                    gpx.waypoints.push(parse_waypoint(bytes, mut cur, tok, version)?)
+                } else if span_eq(bytes, lname, "rte") {
+                    gpx.routes.push(parse_route(bytes, mut cur, tok, version)?)
+                } else if span_eq(bytes, lname, "metadata") && version == .Gpx11 {
+                    gpx.metadata = .Some(parse_metadata(bytes, mut cur, tok)?)
+                } else if span_eq(bytes, lname, "extensions") {
+                    skip_element_subtree(bytes, mut cur, tok, 1u64)?
+                } else if version == .Gpx10 && span_eq(bytes, lname, "name") {
+                    v10_name = .Some(read_leaf_str(bytes, mut cur, tok, false)?)
+                } else if version == .Gpx10 && span_eq(bytes, lname, "desc") {
+                    v10_desc = .Some(read_leaf_str(bytes, mut cur, tok, true)?)
+                } else if version == .Gpx10 && span_eq(bytes, lname, "author") {
+                    v10_author = .Some(read_leaf_str(bytes, mut cur, tok, false)?)
+                } else if version == .Gpx10 && span_eq(bytes, lname, "email") {
+                    v10_email = .Some(read_leaf_str(bytes, mut cur, tok, false)?)
+                } else if version == .Gpx10 && span_eq(bytes, lname, "url") {
+                    v10_url = .Some(read_leaf_str(bytes, mut cur, tok, false)?)
+                } else if version == .Gpx10 && span_eq(bytes, lname, "urlname") {
+                    v10_urlname = .Some(read_leaf_str(bytes, mut cur, tok, false)?)
+                } else if version == .Gpx10 && span_eq(bytes, lname, "time") {
+                    v10_time = .Some(read_leaf_timestamp(bytes, mut cur, tok)?)
+                } else if version == .Gpx10 && span_eq(bytes, lname, "keywords") {
+                    v10_keywords = .Some(read_leaf_str(bytes, mut cur, tok, true)?)
+                } else if version == .Gpx10 && span_eq(bytes, lname, "bounds") {
+                    v10_bounds = .Some(parse_bounds(bytes, mut cur, tok)?)
+                } else {
+                    fail .InvalidChildElement { at: tok.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: root.tag_at }
+}
+
+/// Parse a GPX 1.1 or GPX 1.0 document from a UTF-8 `str`.
+pub fn parse_gpx_str(s: str) -> Gpx fails { GpxKmlError } {
+    parse_gpx(s)?
+}
+
+/// Parse `<bounds minlat="..." minlon="..." maxlat="..." maxlon="..."/>`.
+priv fn parse_bounds(src: [u8], mut cur: XmlCursor, tok: TagToken) -> Bounds fails { GpxKmlError } {
+    let has_minlat: bool = false
+    let has_maxlat: bool = false
+    let has_minlon: bool = false
+    let has_maxlon: bool = false
+    let min_lat: f64 = 0.0
+    let max_lat: f64 = 0.0
+    let min_lon: f64 = 0.0
+    let max_lon: f64 = 0.0
+
+    let ac: AttrCursor = attr_cursor_of(tok)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(src, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        let trimmed: ByteSpan = trim_span(src, aval)
+        if span_eq(src, aname, "minlat") {
+            min_lat = parse_f64_span(src, trimmed)?
+            has_minlat = true
+        } else if span_eq(src, aname, "maxlat") {
+            max_lat = parse_f64_span(src, trimmed)?
+            has_maxlat = true
+        } else if span_eq(src, aname, "minlon") {
+            min_lon = parse_f64_span(src, trimmed)?
+            has_minlon = true
+        } else if span_eq(src, aname, "maxlon") {
+            max_lon = parse_f64_span(src, trimmed)?
+            has_maxlon = true
+        }
+    }
+
+    if !has_minlat || !has_maxlat || !has_minlon || !has_maxlon {
+        fail .MissingAttribute { at: tok.tag_at }
+    }
+    let b: Bounds = Bounds.validated(min_lat, min_lon, max_lat, max_lon, tok.tag_at)?
+    expect_empty_element_end(src, mut cur, tok)?
+    b
+}
+
+/// Parse `<link href="..."><text>...</text><type>...</type></link>`.
+priv fn parse_link(src: [u8], mut cur: XmlCursor, tok: TagToken) -> Link fails { GpxKmlError } {
+    let href_opt: Option<str> = .None
+    let ac: AttrCursor = attr_cursor_of(tok)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(src, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        if span_eq(src, aname, "href") {
+            href_opt = .Some(decode_xml_span_to_str(src, aval)?)
+        }
+    }
+    let .Some(href) = href_opt else {
+        fail .MissingAttribute { at: tok.tag_at }
+    }
+    let link: Link = Link { href, text: .None, link_type: .None }
+    if tok.self_closing {
+        return link
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return link
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "text") {
+                    link.text = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, child.local_name, "type") {
+                    link.link_type = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else {
+                    fail .InvalidChildElement { at: child.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<email id="..." domain="..."/>`.
+priv fn parse_email(src: [u8], mut cur: XmlCursor, tok: TagToken) -> str fails { GpxKmlError } {
+    let id_opt: Option<str> = .None
+    let domain_opt: Option<str> = .None
+    let ac: AttrCursor = attr_cursor_of(tok)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(src, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        if span_eq(src, aname, "id") {
+            id_opt = .Some(decode_xml_span_to_str(src, aval)?)
+        } else if span_eq(src, aname, "domain") {
+            domain_opt = .Some(decode_xml_span_to_str(src, aval)?)
+        }
+    }
+    let .Some(id_s) = id_opt else {
+        fail .MissingAttribute { at: tok.tag_at }
+    }
+    let .Some(dom_s) = domain_opt else {
+        fail .MissingAttribute { at: tok.tag_at }
+    }
+    expect_empty_element_end(src, mut cur, tok)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(id_s.len() + dom_s.len() + 1u64)
+    out.push_str(id_s)
+    out.push_byte(64u8)
+    out.push_str(dom_s)
+    out.into_str() ?? ""
+}
+
+/// Parse `<author>` (`personType`).
+priv fn parse_person(src: [u8], mut cur: XmlCursor, tok: TagToken) -> Person fails { GpxKmlError } {
+    let person: Person = Person.empty()
+    if tok.self_closing {
+        return person
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return person
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "name") {
+                    person.name = .Some(read_leaf_str(src, mut cur, child, false)?)
+                } else if span_eq(src, child.local_name, "email") {
+                    person.email = .Some(parse_email(src, mut cur, child)?)
+                } else if span_eq(src, child.local_name, "link") {
+                    person.link = .Some(parse_link(src, mut cur, child)?)
+                } else {
+                    fail .InvalidChildElement { at: child.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<copyright author="..."><year>...</year><license>...</license></copyright>`.
+priv fn parse_copyright(src: [u8], mut cur: XmlCursor, tok: TagToken) -> GpxCopyright fails { GpxKmlError } {
+    let cr: GpxCopyright = GpxCopyright.empty()
+    let ac: AttrCursor = attr_cursor_of(tok)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(src, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        if span_eq(src, aname, "author") {
+            cr.author = .Some(decode_xml_span_to_str(src, aval)?)
+        }
+    }
+    if tok.self_closing {
+        return cr
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return cr
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "year") {
+                    cr.year = .Some(read_leaf_i32(src, mut cur, child)?)
+                } else if span_eq(src, child.local_name, "license") {
+                    cr.license = .Some(read_leaf_str(src, mut cur, child, false)?)
+                } else {
+                    fail .InvalidChildElement { at: child.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<metadata>`.
+priv fn parse_metadata(src: [u8], mut cur: XmlCursor, tok: TagToken) -> Metadata fails { GpxKmlError } {
+    let meta: Metadata = Metadata.empty()
+    if tok.self_closing {
+        return meta
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return meta
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let lname: ByteSpan = child.local_name
+                if span_eq(src, lname, "name") {
+                    meta.name = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, lname, "desc") {
+                    meta.description = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, lname, "author") {
+                    meta.author = .Some(parse_person(src, mut cur, child)?)
+                } else if span_eq(src, lname, "copyright") {
+                    meta.copyright = .Some(parse_copyright(src, mut cur, child)?)
+                } else if span_eq(src, lname, "link") {
+                    meta.links.push(parse_link(src, mut cur, child)?)
+                } else if span_eq(src, lname, "time") {
+                    meta.time = .Some(read_leaf_timestamp(src, mut cur, child)?)
+                } else if span_eq(src, lname, "keywords") {
+                    meta.keywords = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, lname, "bounds") {
+                    meta.bounds = .Some(parse_bounds(src, mut cur, child)?)
+                } else if span_eq(src, lname, "extensions") {
+                    skip_element_subtree(src, mut cur, child, 2u64)?
+                } else {
+                    fail .InvalidChildElement { at: child.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<fix>` without allocating for the five standard GPX fix types.
+@inline
+priv fn parse_fix(src: [u8], mut cur: XmlCursor, tok: TagToken) -> Fix fails { GpxKmlError } {
+    let fast: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+    match fast {
+        .Some(sp) => {
+            if sp.end == sp.start {
+                fail .EmptyTextElement { at: tok.tag_at }
+            }
+            if span_eq(src, sp, "none") {
+                .NoFix
+            } else if span_eq(src, sp, "2d") {
+                .Fix2d
+            } else if span_eq(src, sp, "3d") {
+                .Fix3d
+            } else if span_eq(src, sp, "dgps") {
+                .Dgps
+            } else if span_eq(src, sp, "pps") {
+                .Pps
+            } else {
+                let s: str = decode_xml_span_to_str(src, sp)?
+                .Other(s)
+            }
+        },
+        .None => {
+            let s: str = read_leaf_text_slow(src, mut cur, tok)?
+            if s.is_empty() {
+                fail .EmptyTextElement { at: tok.tag_at }
+            }
+            if s == "none" {
+                .NoFix
+            } else if s == "2d" {
+                .Fix2d
+            } else if s == "3d" {
+                .Fix3d
+            } else if s == "dgps" {
+                .Dgps
+            } else if s == "pps" {
+                .Pps
+            } else {
+                .Other(s)
+            }
+        },
+    }
+}
+
+/// Parse `<extensions>` inside a waypoint/trackpoint, extracting Garmin `TrackPointExtension`
+/// telemetry (`hr`, `cad`/`cadence`, `atemp`/`temp`) while enforcing strict XML well-formedness.
+priv fn parse_waypoint_extensions(
+    src: [u8],
+    mut cur: XmlCursor,
+    root_tok: TagToken,
+    mut wp: Waypoint,
+) fails { GpxKmlError } {
+    if root_tok.self_closing {
+        return
+    }
+    let stack: Vec<ByteSpan> = Vec.with_capacity<ByteSpan>(8u64)
+    stack.push(root_tok.full_name)
+    while !stack.is_empty() {
+        let tok: TagToken = next_tag(src, mut cur, true)?
+        match tok.kind {
+            .Start => {
+                if !tok.self_closing {
+                    let ln: ByteSpan = tok.local_name
+                    let is_hr: bool = span_eq(src, ln, "hr")
+                    let is_cad: bool = !is_hr && (span_eq(src, ln, "cad") || span_eq(src, ln, "cadence"))
+                    let is_temp: bool = !is_hr && !is_cad && (span_eq(src, ln, "atemp") || span_eq(src, ln, "temp"))
+                    if is_hr || is_cad || is_temp {
+                        let leaf: Option<ByteSpan> = try_read_simple_leaf_span(src, mut cur, tok)?
+                        if leaf is .Some(sp) {
+                            let trimmed: ByteSpan = trim_span(src, sp)
+                            if trimmed.end > trimmed.start {
+                                if is_hr {
+                                    let v_res: Result<u64, GpxKmlError> = try parse_u64_span(src, trimmed)
+                                    if v_res is .Ok(v) {
+                                        if v <= 65535u64 {
+                                            wp.heart_rate = .Some(v.to_u16())
+                                        }
+                                    }
+                                } else if is_cad {
+                                    let v_res: Result<u64, GpxKmlError> = try parse_u64_span(src, trimmed)
+                                    if v_res is .Ok(v) {
+                                        if v <= 65535u64 {
+                                            wp.cadence = .Some(v.to_u16())
+                                        }
+                                    }
+                                } else if is_temp {
+                                    let t_res: Result<f64, GpxKmlError> = try parse_f64_span(src, trimmed)
+                                    if t_res is .Ok(tv) {
+                                        wp.temperature = .Some(tv)
+                                    }
+                                }
+                            }
+                            continue
+                        }
+                    }
+                    if stack.len() + 4u64 >= MAX_XML_DEPTH {
+                        fail .NestingLimitExceeded { at: tok.tag_at }
+                    }
+                    stack.push(tok.full_name)
+                }
+            },
+            .End => {
+                let top_idx: u64 = stack.len() - 1u64
+                let expected: ByteSpan = stack[top_idx]
+                if !spans_eq(src, tok.full_name, expected) {
+                    fail .MismatchedClosingTag { at: tok.tag_at }
+                }
+                let _ = stack.pop() ?? expected
+            },
+            .Eof => fail .UnexpectedEof { at: root_tok.tag_at },
+        }
+    }
+}
+
+/// Parse `<wpt>`, `<trkpt>`, or `<rtept>` with hot-path dispatch on tag length and first byte.
+priv fn parse_waypoint(
+    src: [u8],
+    mut cur: XmlCursor,
+    tok: TagToken,
+    version: GpxVersion,
+) -> Waypoint fails { GpxKmlError } {
+    let has_lat: bool = false
+    let has_lon: bool = false
+    let lat: f64 = 0.0
+    let lon: f64 = 0.0
+
+    let ac: AttrCursor = attr_cursor_of(tok)
+    while true {
+        let next_a: Option<(ByteSpan, ByteSpan)> = next_attr(src, mut ac)?
+        let .Some((aname, aval)) = next_a else { break }
+        let alen: u64 = aname.end - aname.start
+        if alen == 3u64 {
+            let b0: u8 = src[aname.start]
+            if b0 == 108u8 && src[aname.start + 1u64] == 97u8 && src[aname.start + 2u64] == 116u8 {
+                lat = parse_f64_span(src, trim_span(src, aval))?
+                has_lat = true
+            } else if b0 == 108u8 && src[aname.start + 1u64] == 111u8 && src[aname.start + 2u64] == 110u8 {
+                lon = parse_f64_span(src, trim_span(src, aval))?
+                has_lon = true
+            }
+        }
+    }
+
+    if !has_lat || !has_lon {
+        fail .MissingAttribute { at: tok.tag_at }
+    }
+    if lat < -90.0 || lat > 90.0 || lon < -180.0 || lon >= 180.0 {
+        fail .CoordinateOutOfBounds { lat, lon }
+    }
+
+    let wp: Waypoint = Waypoint.new(lat, lon)
+    if tok.self_closing {
+        return wp
+    }
+
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return wp
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                let llen: u64 = ln.end - ln.start
+                let b0: u8 = src[ln.start]
+                if llen == 3u64 {
+                    if b0 == 101u8 && span_eq(src, ln, "ele") {
+                        wp.elevation = read_leaf_opt_f64(src, mut cur, child)?
+                    } else if b0 == 115u8 && span_eq(src, ln, "sat") {
+                        wp.sat = .Some(read_leaf_u64(src, mut cur, child)?)
+                    } else if b0 == 99u8 && span_eq(src, ln, "cmt") {
+                        wp.comment = .Some(read_leaf_str(src, mut cur, child, true)?)
+                    } else if b0 == 115u8 && span_eq(src, ln, "src") {
+                        wp.source = .Some(read_leaf_str(src, mut cur, child, true)?)
+                    } else if b0 == 115u8 && span_eq(src, ln, "sym") {
+                        wp.symbol = .Some(read_leaf_str(src, mut cur, child, false)?)
+                    } else if b0 == 102u8 && span_eq(src, ln, "fix") {
+                        wp.fix = .Some(parse_fix(src, mut cur, child)?)
+                    } else {
+                        fail .InvalidChildElement { at: child.tag_at }
+                    }
+                } else if llen == 4u64 {
+                    if b0 == 116u8 && span_eq(src, ln, "time") {
+                        wp.time = .Some(read_leaf_timestamp(src, mut cur, child)?)
+                    } else if b0 == 110u8 && span_eq(src, ln, "name") {
+                        wp.name = .Some(read_leaf_str(src, mut cur, child, true)?)
+                    } else if b0 == 104u8 && span_eq(src, ln, "hdop") {
+                        wp.hdop = .Some(read_leaf_f64(src, mut cur, child)?)
+                    } else if b0 == 118u8 && span_eq(src, ln, "vdop") {
+                        wp.vdop = .Some(read_leaf_f64(src, mut cur, child)?)
+                    } else if b0 == 112u8 && span_eq(src, ln, "pdop") {
+                        wp.pdop = .Some(read_leaf_f64(src, mut cur, child)?)
+                    } else if b0 == 100u8 && span_eq(src, ln, "desc") {
+                        wp.description = .Some(read_leaf_str(src, mut cur, child, true)?)
+                    } else if b0 == 108u8 && span_eq(src, ln, "link") {
+                        wp.links.push(parse_link(src, mut cur, child)?)
+                    } else if b0 == 116u8 && span_eq(src, ln, "type") {
+                        wp.point_type = .Some(read_leaf_str(src, mut cur, child, false)?)
+                    } else {
+                        fail .InvalidChildElement { at: child.tag_at }
+                    }
+                } else if span_eq(src, ln, "extensions") {
+                    parse_waypoint_extensions(src, mut cur, child, mut wp)?
+                } else if span_eq(src, ln, "geoidheight") {
+                    wp.geoidheight = .Some(read_leaf_f64(src, mut cur, child)?)
+                } else if span_eq(src, ln, "ageofdgpsdata") {
+                    wp.age_of_dgps_data = .Some(read_leaf_f64(src, mut cur, child)?)
+                } else if span_eq(src, ln, "dgpsid") {
+                    let v: u64 = read_leaf_u64(src, mut cur, child)?
+                    if v > 65535u64 {
+                        fail .InvalidNumber { at: child.tag_at }
+                    }
+                    wp.dgpsid = .Some(v.to_u16())
+                } else if version == .Gpx10 && span_eq(src, ln, "speed") {
+                    wp.speed = .Some(read_leaf_f64(src, mut cur, child)?)
+                } else if span_eq(src, ln, "magvar") {
+                    let _ = read_leaf_f64(src, mut cur, child)?
+                } else {
+                    fail .InvalidChildElement { at: child.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<trkseg>`.
+priv fn parse_track_segment(
+    src: [u8],
+    mut cur: XmlCursor,
+    tok: TagToken,
+    version: GpxVersion,
+) -> TrackSegment fails { GpxKmlError } {
+    if tok.self_closing {
+        return TrackSegment.new()
+    }
+    let rem: u64 = src.len() - cur.pos
+    let est: u64 = std.num.clamp(rem / 200u64, 16u64, 4096u64)
+    let pts: Vec<Waypoint> = Vec.with_capacity<Waypoint>(est)
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return TrackSegment { points: pts }
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                if span_eq(src, child.local_name, "trkpt") {
+                    pts.push(parse_waypoint(src, mut cur, child, version)?)
+                } else if span_eq(src, child.local_name, "extensions") {
+                    skip_element_subtree(src, mut cur, child, 3u64)?
+                } else {
+                    fail .InvalidChildElement { at: child.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<trk>`.
+priv fn parse_track(
+    src: [u8],
+    mut cur: XmlCursor,
+    tok: TagToken,
+    version: GpxVersion,
+) -> Track fails { GpxKmlError } {
+    let trk: Track = Track.new()
+    if tok.self_closing {
+        return trk
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return trk
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "trkseg") {
+                    trk.segments.push(parse_track_segment(src, mut cur, child, version)?)
+                } else if span_eq(src, ln, "name") {
+                    trk.name = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "cmt") {
+                    trk.comment = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "desc") {
+                    trk.description = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "src") {
+                    trk.source = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "link") {
+                    trk.links.push(parse_link(src, mut cur, child)?)
+                } else if span_eq(src, ln, "number") {
+                    let v: u64 = read_leaf_u64(src, mut cur, child)?
+                    if v > 4_294_967_295u64 {
+                        fail .InvalidNumber { at: child.tag_at }
+                    }
+                    trk.number = .Some(v.to_u32())
+                } else if span_eq(src, ln, "type") {
+                    trk.track_type = .Some(read_leaf_str(src, mut cur, child, false)?)
+                } else if span_eq(src, ln, "extensions") {
+                    skip_element_subtree(src, mut cur, child, 2u64)?
+                } else {
+                    fail .InvalidChildElement { at: child.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+/// Parse `<rte>`.
+priv fn parse_route(
+    src: [u8],
+    mut cur: XmlCursor,
+    tok: TagToken,
+    version: GpxVersion,
+) -> Route fails { GpxKmlError } {
+    let rte: Route = Route.new()
+    if tok.self_closing {
+        return rte
+    }
+    while true {
+        let child: TagToken = next_tag(src, mut cur, false)?
+        match child.kind {
+            .End => {
+                if !spans_eq(src, child.full_name, tok.full_name) {
+                    fail .MismatchedClosingTag { at: child.tag_at }
+                }
+                return rte
+            },
+            .Eof => fail .UnexpectedEof { at: tok.tag_at },
+            .Start => {
+                let ln: ByteSpan = child.local_name
+                if span_eq(src, ln, "rtept") {
+                    rte.points.push(parse_waypoint(src, mut cur, child, version)?)
+                } else if span_eq(src, ln, "name") {
+                    rte.name = .Some(read_leaf_str(src, mut cur, child, false)?)
+                } else if span_eq(src, ln, "cmt") {
+                    rte.comment = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "desc") {
+                    rte.description = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "src") {
+                    rte.source = .Some(read_leaf_str(src, mut cur, child, true)?)
+                } else if span_eq(src, ln, "link") {
+                    rte.links.push(parse_link(src, mut cur, child)?)
+                } else if span_eq(src, ln, "number") {
+                    let v: u64 = read_leaf_u64(src, mut cur, child)?
+                    if v > 4_294_967_295u64 {
+                        fail .InvalidNumber { at: child.tag_at }
+                    }
+                    rte.number = .Some(v.to_u32())
+                } else if span_eq(src, ln, "type") {
+                    rte.route_type = .Some(read_leaf_str(src, mut cur, child, false)?)
+                } else if span_eq(src, ln, "extensions") {
+                    skip_element_subtree(src, mut cur, child, 2u64)?
+                } else {
+                    fail .InvalidChildElement { at: child.tag_at }
+                }
+            },
+        }
+    }
+    fail .UnexpectedEof { at: tok.tag_at }
+}
+
+// --- GPX XML Serializer ---
+
+/// Emit `<tag>escaped_value</tag>\n`.
+priv fn push_tag_str(mut out: std.bytes.Bytes, indent: str, tag: str, v: str) {
+    out.push_str(indent)
+    out.push_byte(60u8)
+    out.push_str(tag)
+    out.push_byte(62u8)
+    push_xml_escaped(mut out, v)
+    out.push_str("</")
+    out.push_str(tag)
+    out.push_str(">\n")
+}
+
+/// Emit `<tag>escaped_value</tag>\n` if `opt` is `.Some`.
+priv fn push_opt_tag_str(mut out: std.bytes.Bytes, indent: str, tag: str, opt: Option<str>) {
+    if opt is .Some(v) {
+        push_tag_str(mut out, indent, tag, v)
+    }
+}
+
+/// Emit `<tag>f64</tag>\n` if `opt` is `.Some`.
+priv fn push_opt_tag_f64(mut out: std.bytes.Bytes, indent: str, tag: str, opt: Option<f64>) {
+    if opt is .Some(v) {
+        out.push_str(indent)
+        out.push_byte(60u8)
+        out.push_str(tag)
+        out.push_byte(62u8)
+        push_f64_bytes(mut out, v)
+        out.push_str("</")
+        out.push_str(tag)
+        out.push_str(">\n")
+    }
+}
+
+/// Emit `<tag>u64</tag>\n` if `opt` is `.Some`.
+priv fn push_opt_tag_u64(mut out: std.bytes.Bytes, indent: str, tag: str, opt: Option<u64>) {
+    if opt is .Some(v) {
+        out.push_str(indent)
+        out.push_byte(60u8)
+        out.push_str(tag)
+        out.push_byte(62u8)
+        out.push_u64(v)
+        out.push_str("</")
+        out.push_str(tag)
+        out.push_str(">\n")
+    }
+}
+
+/// Emit `<time>ISO-8601</time>\n` if `opt` is `.Some`.
+priv fn push_opt_tag_time(mut out: std.bytes.Bytes, indent: str, opt: Option<IsoTimestamp>) {
+    if opt is .Some(ts) {
+        out.push_str(indent)
+        out.push_str("<time>")
+        ts.push_to_bytes(mut out)
+        out.push_str("</time>\n")
+    }
+}
+
+/// Emit `<link href="...">...</link>\n`.
+priv fn push_gpx_link(mut out: std.bytes.Bytes, indent: str, link: Link) {
+    out.push_str(indent)
+    out.push_str("<link href=\"")
+    push_xml_escaped(mut out, link.href)
+    if link.text.is_none() && link.link_type.is_none() {
+        out.push_str("\"/>\n")
+        return
+    }
+    out.push_str("\">\n")
+    let inner: str = "${indent}  "
+    push_opt_tag_str(mut out, inner, "text", link.text)
+    push_opt_tag_str(mut out, inner, "type", link.link_type)
+    out.push_str(indent)
+    out.push_str("</link>\n")
+}
+
+/// Emit `<bounds minlat="..." minlon="..." maxlat="..." maxlon="..."/>\n`.
+priv fn push_gpx_bounds(mut out: std.bytes.Bytes, indent: str, opt: Option<Bounds>) {
+    if opt is .Some(b) {
+        out.push_str(indent)
+        out.push_str("<bounds minlat=\"")
+        push_f64_bytes(mut out, b.min_lat)
+        out.push_str("\" minlon=\"")
+        push_f64_bytes(mut out, b.min_lon)
+        out.push_str("\" maxlat=\"")
+        push_f64_bytes(mut out, b.max_lat)
+        out.push_str("\" maxlon=\"")
+        push_f64_bytes(mut out, b.max_lon)
+        out.push_str("\"/>\n")
+    }
+}
+
+/// Emit `<email id="..." domain="..."/>\n` (GPX 1.1) or `<email>id@domain</email>\n` (GPX 1.0).
+priv fn push_gpx_email(mut out: std.bytes.Bytes, indent: str, email: str, version: GpxVersion) fails { GpxKmlError } {
+    if version == .Gpx10 {
+        out.push_str(indent)
+        out.push_str("<email>")
+        push_xml_escaped(mut out, email)
+        out.push_str("</email>\n")
+        return
+    }
+    let bs: [u8] = email
+    let n: u64 = bs.len()
+    let at_pos: u64 = std.bytes.find_byte(bs, 0u64, n, 64u8)
+    if at_pos == 0u64 || at_pos + 1u64 >= n {
+        fail .InvalidEmail { at: at_pos }
+    }
+    let second_at: u64 = std.bytes.find_byte(bs, at_pos + 1u64, n, 64u8)
+    if second_at < n {
+        fail .InvalidEmail { at: second_at }
+    }
+    let id_part: str = std.bytes.to_str(bs[0u64..at_pos]) ?? ""
+    let dom_part: str = std.bytes.to_str(bs[(at_pos + 1u64)..n]) ?? ""
+    out.push_str(indent)
+    out.push_str("<email id=\"")
+    push_xml_escaped(mut out, id_part)
+    out.push_str("\" domain=\"")
+    push_xml_escaped(mut out, dom_part)
+    out.push_str("\"/>\n")
+}
+
+/// Emit `<wpt>`, `<trkpt>`, or `<rtept>`.
+priv fn push_gpx_waypoint(
+    mut out: std.bytes.Bytes,
+    indent: str,
+    tag: str,
+    wp: Waypoint,
+    version: GpxVersion,
+) {
+    out.push_str(indent)
+    out.push_byte(60u8)
+    out.push_str(tag)
+    out.push_str(" lat=\"")
+    push_f64_bytes(mut out, wp.lat)
+    out.push_str("\" lon=\"")
+    push_f64_bytes(mut out, wp.lon)
+    out.push_str("\">\n")
+
+    let inner: str = "${indent}  "
+    push_opt_tag_f64(mut out, inner, "ele", wp.elevation)
+    if version == .Gpx10 {
+        push_opt_tag_f64(mut out, inner, "speed", wp.speed)
+    }
+    push_opt_tag_time(mut out, inner, wp.time)
+    push_opt_tag_f64(mut out, inner, "geoidheight", wp.geoidheight)
+    push_opt_tag_str(mut out, inner, "name", wp.name)
+    push_opt_tag_str(mut out, inner, "cmt", wp.comment)
+    push_opt_tag_str(mut out, inner, "desc", wp.description)
+    push_opt_tag_str(mut out, inner, "src", wp.source)
+    for lk in wp.links {
+        push_gpx_link(mut out, inner, lk)
+    }
+    push_opt_tag_str(mut out, inner, "sym", wp.symbol)
+    push_opt_tag_str(mut out, inner, "type", wp.point_type)
+    if wp.fix is .Some(fx) {
+        out.push_str(inner)
+        out.push_str("<fix>")
+        match fx {
+            .NoFix => out.push_str("none"),
+            .Fix2d => out.push_str("2d"),
+            .Fix3d => out.push_str("3d"),
+            .Dgps => out.push_str("dgps"),
+            .Pps => out.push_str("pps"),
+            .Other(s) => push_xml_escaped(mut out, s),
+        }
+        out.push_str("</fix>\n")
+    }
+    push_opt_tag_u64(mut out, inner, "sat", wp.sat)
+    push_opt_tag_f64(mut out, inner, "hdop", wp.hdop)
+    push_opt_tag_f64(mut out, inner, "vdop", wp.vdop)
+    push_opt_tag_f64(mut out, inner, "pdop", wp.pdop)
+    push_opt_tag_f64(mut out, inner, "ageofdgpsdata", wp.age_of_dgps_data)
+    if wp.dgpsid is .Some(d) {
+        push_opt_tag_u64(mut out, inner, "dgpsid", .Some(d.to_u64()))
+    }
+    if wp.heart_rate.is_some() || wp.cadence.is_some() || wp.temperature.is_some() {
+        out.push_str(inner)
+        out.push_str("<extensions>\n")
+        out.push_str(inner)
+        out.push_str("  <gpxtpx:TrackPointExtension>\n")
+        if wp.temperature is .Some(t) {
+            out.push_str(inner)
+            out.push_str("    <gpxtpx:atemp>")
+            push_f64_bytes(mut out, t)
+            out.push_str("</gpxtpx:atemp>\n")
+        }
+        if wp.heart_rate is .Some(hr) {
+            out.push_str(inner)
+            out.push_str("    <gpxtpx:hr>")
+            out.push_u64(hr.to_u64())
+            out.push_str("</gpxtpx:hr>\n")
+        }
+        if wp.cadence is .Some(cad) {
+            out.push_str(inner)
+            out.push_str("    <gpxtpx:cad>")
+            out.push_u64(cad.to_u64())
+            out.push_str("</gpxtpx:cad>\n")
+        }
+        out.push_str(inner)
+        out.push_str("  </gpxtpx:TrackPointExtension>\n")
+        out.push_str(inner)
+        out.push_str("</extensions>\n")
+    }
+    out.push_str(indent)
+    out.push_str("</")
+    out.push_str(tag)
+    out.push_str(">\n")
+}
+
+/// Serialize a `Gpx` document into `out` as well-formed GPX 1.1 or GPX 1.0 XML.
+pub fn write_gpx_into(gpx: Gpx, mut out: std.bytes.Bytes) fails { GpxKmlError } {
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+    let ver_str: str = match gpx.version {
+        .Gpx10 => "1.0",
+        .Gpx11 => "1.1",
+    }
+    let ns_url: str = match gpx.version {
+        .Gpx10 => "http://www.topografix.com/GPX/1/0",
+        .Gpx11 => "http://www.topografix.com/GPX/1/1",
+    }
+    let creator: str = gpx.creator ?? "gpx_kml"
+    out.push_str("<gpx version=\"")
+    out.push_str(ver_str)
+    out.push_str("\" creator=\"")
+    push_xml_escaped(mut out, creator)
+    out.push_str("\" xmlns=\"")
+    out.push_str(ns_url)
+    if gpx.version == .Gpx11 {
+        out.push_str("\" xmlns:gpxtpx=\"http://www.garmin.com/xmlschemas/TrackPointExtension/v1")
+    }
+    out.push_str("\">\n")
+
+    if gpx.metadata is .Some(meta) {
+        if gpx.version == .Gpx10 {
+            push_opt_tag_str(mut out, "  ", "name", meta.name)
+            push_opt_tag_str(mut out, "  ", "desc", meta.description)
+            if meta.author is .Some(auth) {
+                push_opt_tag_str(mut out, "  ", "author", auth.name)
+                if auth.email is .Some(em) {
+                    push_gpx_email(mut out, "  ", em, .Gpx10)?
+                }
+                if auth.link is .Some(lk) {
+                    push_tag_str(mut out, "  ", "url", lk.href)
+                    push_opt_tag_str(mut out, "  ", "urlname", lk.text)
+                }
+            }
+            push_opt_tag_time(mut out, "  ", meta.time)
+            push_opt_tag_str(mut out, "  ", "keywords", meta.keywords)
+            push_gpx_bounds(mut out, "  ", meta.bounds)
+        } else {
+            out.push_str("  <metadata>\n")
+            push_opt_tag_str(mut out, "    ", "name", meta.name)
+            push_opt_tag_str(mut out, "    ", "desc", meta.description)
+            if meta.author is .Some(auth) {
+                out.push_str("    <author>\n")
+                push_opt_tag_str(mut out, "      ", "name", auth.name)
+                if auth.email is .Some(em) {
+                    push_gpx_email(mut out, "      ", em, .Gpx11)?
+                }
+                if auth.link is .Some(lk) {
+                    push_gpx_link(mut out, "      ", lk)
+                }
+                out.push_str("    </author>\n")
+            }
+            if meta.copyright is .Some(cr) {
+                out.push_str("    <copyright")
+                if cr.author is .Some(ca) {
+                    out.push_str(" author=\"")
+                    push_xml_escaped(mut out, ca)
+                    out.push_byte(34u8)
+                }
+                if cr.year.is_none() && cr.license.is_none() {
+                    out.push_str("/>\n")
+                } else {
+                    out.push_str(">\n")
+                    if cr.year is .Some(y) {
+                        out.push_str("      <year>")
+                        out.push_i64(y.to_i64())
+                        out.push_str("</year>\n")
+                    }
+                    push_opt_tag_str(mut out, "      ", "license", cr.license)
+                    out.push_str("    </copyright>\n")
+                }
+            }
+            for lk in meta.links {
+                push_gpx_link(mut out, "    ", lk)
+            }
+            push_opt_tag_time(mut out, "    ", meta.time)
+            push_opt_tag_str(mut out, "    ", "keywords", meta.keywords)
+            push_gpx_bounds(mut out, "    ", meta.bounds)
+            out.push_str("  </metadata>\n")
+        }
+    }
+
+    for wp in gpx.waypoints {
+        push_gpx_waypoint(mut out, "  ", "wpt", wp, gpx.version)
+    }
+
+    for rte in gpx.routes {
+        out.push_str("  <rte>\n")
+        push_opt_tag_str(mut out, "    ", "name", rte.name)
+        push_opt_tag_str(mut out, "    ", "cmt", rte.comment)
+        push_opt_tag_str(mut out, "    ", "desc", rte.description)
+        push_opt_tag_str(mut out, "    ", "src", rte.source)
+        for lk in rte.links {
+            push_gpx_link(mut out, "    ", lk)
+        }
+        if rte.number is .Some(num) {
+            push_opt_tag_u64(mut out, "    ", "number", .Some(num.to_u64()))
+        }
+        push_opt_tag_str(mut out, "    ", "type", rte.route_type)
+        for pt in rte.points {
+            push_gpx_waypoint(mut out, "    ", "rtept", pt, gpx.version)
+        }
+        out.push_str("  </rte>\n")
+    }
+
+    for trk in gpx.tracks {
+        out.push_str("  <trk>\n")
+        push_opt_tag_str(mut out, "    ", "name", trk.name)
+        push_opt_tag_str(mut out, "    ", "cmt", trk.comment)
+        push_opt_tag_str(mut out, "    ", "desc", trk.description)
+        push_opt_tag_str(mut out, "    ", "src", trk.source)
+        for lk in trk.links {
+            push_gpx_link(mut out, "    ", lk)
+        }
+        if trk.number is .Some(num) {
+            push_opt_tag_u64(mut out, "    ", "number", .Some(num.to_u64()))
+        }
+        push_opt_tag_str(mut out, "    ", "type", trk.track_type)
+        for seg in trk.segments {
+            out.push_str("    <trkseg>\n")
+            for pt in seg.points {
+                push_gpx_waypoint(mut out, "      ", "trkpt", pt, gpx.version)
+            }
+            out.push_str("    </trkseg>\n")
+        }
+        out.push_str("  </trk>\n")
+    }
+
+    out.push_str("</gpx>\n")
+}
+
+/// Serialize a `Gpx` document into an owned UTF-8 XML `str`.
+pub fn write_gpx(gpx: Gpx) -> str fails { GpxKmlError } {
+    let total_pts: u64 = gpx.waypoints.len()
+    for trk in gpx.tracks {
+        for seg in trk.segments {
+            total_pts += seg.points.len()
+        }
+    }
+    for rte in gpx.routes {
+        total_pts += rte.points.len()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(512u64 + total_pts * 140u64)
+    write_gpx_into(gpx, mut out)?
+    out.into_str() ?? ""
+}
