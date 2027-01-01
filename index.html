@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>gpx-kml | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="gpx-kml (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GPX 1.1/1.0, OGC KML 2.2, and Garmin TCX streaming parser, serializer, Haversine stats, a">
+  <link rel="canonical" href="https://blood-libs.github.io/gpx-kml/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="gpx-kml | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="gpx-kml (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GPX 1.1/1.0, OGC KML 2.2, and Garmin TCX streaming parser, serializer, Haversine stats, a">
+  <meta property="og:url" content="https://blood-libs.github.io/gpx-kml/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="gpx-kml | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="gpx-kml (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GPX 1.1/1.0, OGC KML 2.2, and Garmin TCX streaming parser, serializer, Haversine stats, a">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "gpx-kml", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GPX 1.1/1.0, OGC KML 2.2, and Garmin TCX streaming parser, serializer, Haversine stats, and Ramer-Douglas-Peucker simplification", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/gpx-kml", "url": "https://blood-libs.github.io/gpx-kml/", "license": "https://opensource.org/licenses/MIT", "keywords": ["blood", "blood-lang", "geospatial", "gps", "gpx", "kml", "tcx", "wasm32", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">gpx-kml</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/gpx-kml" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>gpx-kml</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) GPX 1.1/1.0, OGC KML 2.2, and Garmin TCX streaming parser, serializer, Haversine stats, and Ramer-Douglas-Peucker simplification</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">19/19 native passed</strong> (1.19s)</span><span>Upstream <strong>gpx 0.10.0 + time 0.3</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/gpx-kml" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/gpx-kml/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/gpx-kml@v0.1.0 --name gpx_kml</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;gpx_kml&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 19.82x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:5.0%"></div></div><span class="bar-val">0.340 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">6.748 ms</span></div>
+              <p class="bench-note">105 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 14.31x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:7.0%"></div></div><span class="bar-val">0.468 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">6.695 ms</span></div>
+              <p class="bench-note">53 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-46% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:54.0%"></div></div><span class="bar-val">262.6 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">486.1 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>46.8 KiB</strong> vs Rust 69.8 KiB (-33%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-9% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:91.3%"></div></div><span class="bar-val">2444 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2676 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">216341 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">9152808350821366799</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.99x / Rust 5.02x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">69ca92671a9a616e06cab701596f40da00a5516acd56a3385093997ed1bc0822</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 19.82× faster natively</strong> (<code>0.340 ms</code> vs <code>6.748 ms</code>) and <strong>Blood is 14.31× faster in WASM32</strong> (-33% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -46% native ELF, and -9% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Pure <strong>Blood <code>v0.0.26</code></strong> geospatial parser, serializer, and analysis engine for:</p>
+<ul><li><strong>TopoGrafix GPX 1.1 &amp; 1.0</strong> (GPS Exchange Format + Garmin <code>TrackPointExtension</code>)</li><li><strong>OGC KML 2.2</strong> (Keyhole Markup Language: <code>Document</code>, recursive <code>Folder</code>, <code>Placemark</code>, <code>Point</code>, <code>LineString</code>, <code>Polygon</code> with outer/inner rings, <code>MultiGeometry</code>)</li><li><strong>Garmin TCX v2</strong> (Training Center XML: <code>Activity</code>, <code>Lap</code>, <code>Trackpoint</code> with HR, cadence, watts, speed)</li><li><strong>Pure Geospatial Analytics &amp; Cross-Format Conversion</strong> (WGS84 Haversine 2D/3D distance, elevation/bounds/duration <code>track_stats</code>, iterative Ramer-Douglas-Peucker simplification, <code>gpx_to_kml</code>, <code>tcx_to_gpx</code>, <code>kml_to_gpx</code>)</li></ul>
+<p><strong>Zero capabilities (<code>caps: []</code>), zero <code>unsafe</code>, zero external dependencies, freestanding <code>wasm32-unknown-unknown</code> compatible (<code>0</code> host imports).</strong></p>
+<h2 id="doc-architecture">Architecture<a class="heading-anchor" href="#doc-architecture" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Zero-copy streaming XML scanner (<code>xml_scan.blood</code>):</strong> pulls tags and attributes directly from <code>[u8]</code> using SIMD <code>std.bytes.find_byte*</code> without constructing a DOM tree.</li><li><strong>Zero-allocation hot-path leaf parsing:</strong> <code>lat</code>, <code>lon</code>, <code>ele</code>, <code>hdop</code>, <code>vdop</code>, <code>pdop</code>, <code>geoidheight</code>, <code>sat</code>, <code>dgpsid</code>, <code>&lt;fix&gt;</code>, and ISO-8601 <code>&lt;time&gt;</code> (<code>IsoTimestamp</code>) are decoded directly from byte spans with zero intermediate string allocations (<code>std.num.parse_f64_bytes</code> Eisel-Lemire + inline Neri-Schneider/Hinnant civil date math).</li><li><strong>Safe by construction:</strong> upfront SIMD UTF-8 validation, strict XML closing-tag stack verification, entity/surrogate validation, coordinate bounds enforcement, and <code>MAX_XML_DEPTH = 128</code> nesting guard.</li></ul>
+<h2 id="doc-usage-example">Usage Example<a class="heading-anchor" href="#doc-usage-example" aria-label="Link to section">#</a></h2>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">let</span> gpx: gpx_kml.Gpx = gpx_kml.parse_gpx(raw_bytes)?
+<span class="tok-kw">let</span> stats: gpx_kml.TrackStats = gpx_kml.track_stats(gpx.tracks[<span class="tok-num">0u64</span>])
+<span class="tok-kw">let</span> kml: gpx_kml.KmlDocument = gpx_kml.gpx_to_kml(gpx)
+<span class="tok-kw">let</span> kml_xml: <span class="tok-type">str</span> = gpx_kml.write_kml(kml)</code></pre></div>
+<h2 id="doc-coverage-parity-matrix-vs-georustgpx-0100">Coverage &amp; Parity Matrix vs <code>georust/gpx</code> (<code>0.10.0</code>)<a class="heading-anchor" href="#doc-coverage-parity-matrix-vs-georustgpx-0100" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Feature</th><th><code>gpx_kml</code> (Blood)</th><th><code>georust/gpx 0.10.0</code> (Rust)</th></tr></thead><tbody><tr><td>GPX 1.1 &amp; GPX 1.0 parsing</td><td>Full</td><td>Full</td></tr><tr><td>GPX 1.1 &amp; GPX 1.0 XML writer (round-trip)</td><td>Full (incl. <code>track.number</code>, <code>copyright</code>, <code>TrackPointExtension</code>)</td><td>Full (omits <code>track.number</code>, <code>copyright</code>)</td></tr><tr><td><code>Metadata</code>, <code>Person</code>, <code>GpxCopyright</code>, <code>Link</code>, <code>Bounds</code></td><td>Full</td><td>Full</td></tr><tr><td><code>Waypoint</code> accuracy (<code>fix</code>, <code>sat</code>, <code>hdop</code>, <code>vdop</code>, <code>pdop</code>, <code>geoidheight</code>, <code>ageofdgpsdata</code>, <code>dgpsid</code>)</td><td>Full</td><td>Full</td></tr><tr><td>Garmin <code>TrackPointExtension</code> (<code>hr</code>, <code>cad</code>, <code>atemp</code>)</td><td>Parsed &amp; serialized</td><td>Skipped</td></tr><tr><td>ISO-8601 UTC timestamps (<code>+hh:mm</code>, fractional sec, no-sec)</td><td>Zero-alloc <code>IsoTimestamp</code></td><td><code>time::OffsetDateTime</code></td></tr><tr><td>OGC KML 2.2 (<code>Point</code>, <code>LineString</code>, <code>Polygon</code>, <code>MultiGeometry</code>, <code>Folder</code>, writer)</td><td>Full</td><td>N/A</td></tr><tr><td>Garmin TCX v2 (<code>Activity</code>, <code>Lap</code>, <code>Trackpoint</code>, HR/cadence/watts)</td><td>Full</td><td>N/A</td></tr><tr><td>Haversine 2D/3D, <code>track_stats</code>, iterative RDP simplification</td><td>Built-in</td><td>Requires external <code>geo</code></td></tr><tr><td>Cross-format converters (<code>gpx_to_kml</code>, <code>tcx_to_gpx</code>, <code>kml_to_gpx</code>)</td><td>Built-in</td><td>N/A</td></tr><tr><td>Freestanding <code>wasm32-unknown-unknown</code> (<code>0</code> host imports)</td><td>Yes</td><td>Yes (without <code>now_utc</code>)</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li>Non-ASCII XML tag/attribute <em>names</em> are rejected (ASCII XML names only; full UTF-8 is supported in all text content, CDATA, comments, and attribute values).</li><li>KML <code>&lt;Style&gt;</code>, <code>&lt;StyleMap&gt;</code>, <code>&lt;LookAt&gt;</code>, <code>&lt;Camera&gt;</code>, <code>&lt;NetworkLink&gt;</code>, and <code>&lt;GroundOverlay&gt;</code> elements are skipped cleanly rather than materialized into style objects.</li><li>TCX serializer (<code>write_tcx</code>) is not yet included; <code>tcx_to_gpx</code> + <code>write_gpx</code> or <code>gpx_to_kml</code> + <code>write_kml</code> cover export workflows.</li></ul>
+<h2 id="doc-verification">Verification<a class="heading-anchor" href="#doc-verification" aria-label="Link to section">#</a></h2>
+<div class="copy-block"><div class="copy-head"><span class="mono">sh</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy sh snippet">Copy</button></div><pre><code id="doc-code-2">BLOOD_DB=/tmp/<span class="tok-kw">blood</span>-106-gpx-kml-db BLOOD_PKG_CACHE=/tmp/<span class="tok-kw">blood</span>-106-gpx-kml-<span class="tok-kw">pkg</span>-cache <span class="tok-kw">blood</span> <span class="tok-kw">check</span>
+BLOOD_DB=/tmp/<span class="tok-kw">blood</span>-106-gpx-kml-db BLOOD_PKG_CACHE=/tmp/<span class="tok-kw">blood</span>-106-gpx-kml-<span class="tok-kw">pkg</span>-cache <span class="tok-kw">blood</span> <span class="tok-kw">lint</span>
+BLOOD_DB=/tmp/<span class="tok-kw">blood</span>-106-gpx-kml-db BLOOD_PKG_CACHE=/tmp/<span class="tok-kw">blood</span>-106-gpx-kml-<span class="tok-kw">pkg</span>-cache <span class="tok-kw">blood</span> <span class="tok-kw">test</span> --engine vm</code></pre></div>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>gpx</code> 0.10.0 + <code>time</code> 0.3 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>9152808350821366799</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 108 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 106-gpx-kml Benchmark Workload (Multi-Document GPX 1.1 Streaming Parse &amp; Structural Fold)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.340 ms/call</td><td class="num">6.748 ms/call</td><td><strong>Blood 19.82× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">2444 KiB</td><td class="num">2676 KiB</td><td>-9%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">262.6 KiB</td><td class="num">486.1 KiB</td><td>-46%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.5s</td><td class="num">6.2s</td><td>2.5× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">0.468 ms/call</td><td class="num">6.695 ms/call</td><td><strong>Blood 14.31× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">154.1 KiB / <strong>57.6 KiB</strong></td><td class="num">215.5 KiB / 81.2 KiB</td><td>-29% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">97.3 KiB / <strong>46.8 KiB</strong></td><td class="num">149.3 KiB / 69.8 KiB</td><td>-33% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0</code> (1.19s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 19.82× faster natively</strong> (<code>0.340 ms</code> vs <code>6.748 ms</code>) and <strong>Blood is 14.31× faster in WASM32</strong> (-33% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -46% native ELF, and -9% Peak RSS.</p></blockquote>
+<h2 id="doc-license-attribution">License &amp; Attribution<a class="heading-anchor" href="#doc-license-attribution" aria-label="Link to section">#</a></h2>
+<p>MIT License — see <a href="https://github.com/Blood-Libs/gpx-kml/blob/main/LICENSE" rel="noopener">LICENSE</a> and <a href="https://github.com/Blood-Libs/gpx-kml/blob/main/NOTICE.md" rel="noopener">NOTICE.md</a>.</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">11 Blood files, 5,745 LOC, 23 public functions, and 29 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 10 of 10 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="error.blood  pub enum gpxkmlerror"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">68 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> GpxKmlError</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/gpx-kml/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="geo.blood pub fn haversine_distance_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -&gt; f64 pub fn distance_3d_m( lat1: f64, lon1: f64, ele1: option&lt;f64&gt;, lat2: f64, lon2: f64, ele2: option&lt;f64&gt;, ) -&gt; f64 pub fn track_stats(track: track) -&gt; trackstats pub fn segment_stats(seg: tracksegment) -&gt; trackstats pub fn route_stats(route: route) -&gt; trackstats pub fn simplify_rdp(points: [coord], epsilon_m: f64) -&gt; vec&lt;coord&gt; pub fn simplify_waypoints_rdp(points: [waypoint], epsilon_m: f64) -&gt; vec&lt;waypoint&gt; pub fn gpx_to_kml(gpx: gpx) -&gt; kmldocument pub fn tcx_to_gpx(activities: [tcxactivity]) -&gt; gpx pub fn kml_to_gpx(doc: kmldocument) -&gt; gpx pub const earth_mean_radius_m pub struct trackstats"><summary><span class="mod-file">geo.blood</span><span class="mod-meta mod-hide-sm">590 LOC</span><span class="mod-meta mod-hide-sm">2 types</span><span class="mod-meta">10 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> EARTH_MEAN_RADIUS_M</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> TrackStats</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> haversine_distance_m(lat1: <span class="tok-type">f64</span>, lon1: <span class="tok-type">f64</span>, lat2: <span class="tok-type">f64</span>, lon2: <span class="tok-type">f64</span>) -&gt; <span class="tok-type">f64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> distance_3d_m( lat1: <span class="tok-type">f64</span>, lon1: <span class="tok-type">f64</span>, ele1: <span class="tok-type">Option</span>&lt;<span class="tok-type">f64</span>&gt;, lat2: <span class="tok-type">f64</span>, lon2: <span class="tok-type">f64</span>, ele2: <span class="tok-type">Option</span>&lt;<span class="tok-type">f64</span>&gt;, ) -&gt; <span class="tok-type">f64</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> track_stats(track: Track) -&gt; TrackStats</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> segment_stats(seg: TrackSegment) -&gt; TrackStats</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> route_stats(route: Route) -&gt; TrackStats</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> simplify_rdp(points: [Coord], epsilon_m: <span class="tok-type">f64</span>) -&gt; <span class="tok-type">Vec</span>&lt;Coord&gt;</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> simplify_waypoints_rdp(points: [Waypoint], epsilon_m: <span class="tok-type">f64</span>) -&gt; <span class="tok-type">Vec</span>&lt;Waypoint&gt;</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> gpx_to_kml(gpx: Gpx) -&gt; KmlDocument</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> tcx_to_gpx(activities: [TcxActivity]) -&gt; Gpx</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> kml_to_gpx(doc: KmlDocument) -&gt; Gpx</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/gpx-kml/blob/main/geo.blood" rel="noopener">View geo.blood on GitHub</a></p></div></details><details class="module-row" data-search="gpx.blood pub fn parse_gpx(bytes: [u8]) -&gt; gpx fails pub fn parse_gpx_str(s: str) -&gt; gpx fails pub fn write_gpx_into(gpx: gpx, mut out: std.bytes.bytes) pub fn write_gpx(gpx: gpx) -&gt; str fails pub enum gpxversion pub enum fix pub struct link pub struct person pub struct gpxcopyright pub struct metadata pub struct waypoint pub struct tracksegment pub struct track pub struct route pub struct gpx"><summary><span class="mod-file">gpx.blood</span><span class="mod-meta mod-hide-sm">1419 LOC</span><span class="mod-meta mod-hide-sm">11 types</span><span class="mod-meta">4 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> GpxVersion</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> Fix</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Link</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Person</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> GpxCopyright</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Metadata</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Waypoint</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> TrackSegment</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Track</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Route</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Gpx</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_gpx(bytes: [<span class="tok-type">u8</span>]) -&gt; Gpx <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_gpx_str(s: <span class="tok-type">str</span>) -&gt; Gpx <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> write_gpx_into(gpx: Gpx, <span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>)</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> write_gpx(gpx: Gpx) -&gt; <span class="tok-type">str</span> <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/gpx-kml/blob/main/gpx.blood" rel="noopener">View gpx.blood on GitHub</a></p></div></details><details class="module-row" data-search="kml.blood pub fn parse_kml_coordinates(bytes: [u8]) -&gt; vec&lt;coord&gt; fails pub fn parse_kml(bytes: [u8]) -&gt; kmldocument fails pub fn parse_kml_str(s: str) -&gt; kmldocument fails pub fn write_kml_into(doc: kmldocument, mut out: std.bytes.bytes) pub fn write_kml(doc: kmldocument) -&gt; str pub enum altitudemode pub struct kmlpoint pub struct kmllinestring pub struct kmlpolygon pub enum kmlgeometry pub struct placemark pub struct kmlfolder pub struct kmldocument"><summary><span class="mod-file">kml.blood</span><span class="mod-meta mod-hide-sm">887 LOC</span><span class="mod-meta mod-hide-sm">8 types</span><span class="mod-meta">5 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> AltitudeMode</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> KmlPoint</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> KmlLineString</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> KmlPolygon</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> KmlGeometry</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Placemark</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> KmlFolder</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> KmlDocument</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_kml_coordinates(bytes: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;Coord&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_kml(bytes: [<span class="tok-type">u8</span>]) -&gt; KmlDocument <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_kml_str(s: <span class="tok-type">str</span>) -&gt; KmlDocument <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> write_kml_into(doc: KmlDocument, <span class="tok-kw">mut</span> out: std.bytes.<span class="tok-type">Bytes</span>)</li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> write_kml(doc: KmlDocument) -&gt; <span class="tok-type">str</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/gpx-kml/blob/main/kml.blood" rel="noopener">View kml.blood on GitHub</a></p></div></details><details class="module-row" data-search="tcx.blood pub fn parse_tcx_database(bytes: [u8]) -&gt; tcxdatabase fails pub fn parse_tcx(bytes: [u8]) -&gt; vec&lt;tcxactivity&gt; fails pub fn parse_tcx_str(s: str) -&gt; vec&lt;tcxactivity&gt; fails pub struct tcxtrackpoint pub struct tcxlap pub struct tcxactivity pub struct tcxdatabase"><summary><span class="mod-file">tcx.blood</span><span class="mod-meta mod-hide-sm">492 LOC</span><span class="mod-meta mod-hide-sm">4 types</span><span class="mod-meta">3 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> TcxTrackpoint</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> TcxLap</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> TcxActivity</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> TcxDatabase</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_tcx_database(bytes: [<span class="tok-type">u8</span>]) -&gt; TcxDatabase <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_tcx(bytes: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;TcxActivity&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_tcx_str(s: <span class="tok-type">str</span>) -&gt; <span class="tok-type">Vec</span>&lt;TcxActivity&gt; <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/gpx-kml/blob/main/tcx.blood" rel="noopener">View tcx.blood on GitHub</a></p></div></details><details class="module-row" data-search="types.blood pub fn parse_iso_timestamp_at(data: [u8], base_at: u64) -&gt; isotimestamp fails pub struct coord pub struct bounds pub struct isotimestamp"><summary><span class="mod-file">types.blood</span><span class="mod-meta mod-hide-sm">441 LOC</span><span class="mod-meta mod-hide-sm">3 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Coord</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Bounds</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> IsoTimestamp</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> parse_iso_timestamp_at(data: [<span class="tok-type">u8</span>], base_at: <span class="tok-type">u64</span>) -&gt; IsoTimestamp <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/gpx-kml/blob/main/types.blood" rel="noopener">View types.blood on GitHub</a></p></div></details><details class="module-row" data-search="xml_scan.blood  "><summary><span class="mod-file">xml_scan.blood</span><span class="mod-meta mod-hide-sm">1003 LOC</span><span class="mod-meta mod-hide-sm">0 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Internal or re-export module. Inspect full source on GitHub.</p><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/gpx-kml/blob/main/xml_scan.blood" rel="noopener">View xml_scan.blood on GitHub</a></p></div></details><details class="module-row" data-search="geo_tests.blood test suite"><summary><span class="mod-file">geo_tests.blood</span><span class="mod-meta mod-hide-sm">293 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/gpx-kml/blob/main/geo_tests.blood" rel="noopener">View geo_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="gpx_tests.blood test suite"><summary><span class="mod-file">gpx_tests.blood</span><span class="mod-meta mod-hide-sm">351 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/gpx-kml/blob/main/gpx_tests.blood" rel="noopener">View gpx_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="kml_tcx_tests.blood test suite"><summary><span class="mod-file">kml_tcx_tests.blood</span><span class="mod-meta mod-hide-sm">201 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/gpx-kml/blob/main/kml_tcx_tests.blood" rel="noopener">View kml_tcx_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>gpx_kml</code> are documented in this file.</p>
+<h2 id="chg-v010-2026-12-31">v0.1.0 — 2026-12-31<a class="heading-anchor" href="#chg-v010-2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li><strong>Zero-copy SIMD streaming XML scanner (<code>xml_scan.blood</code>):</strong></li><li>Pull-based byte scanning over <code>[u8]</code> backed by <code>std.bytes.find_byte*</code> SIMD primitives (never builds an XML DOM).</li><li>Full XML 1.0 compliance for UTF-8 BOM, XML declarations/PIs, comments, <code>DOCTYPE</code>, <code>CDATA</code> sections, named/decimal/hex character references, namespace prefix stripping, strict closing-tag matching, and nesting depth guards (<code>MAX_XML_DEPTH = 128</code>).</li><li>Zero-allocation numeric parsing (<code>f64</code> via <code>std.num.parse_f64_bytes</code>, <code>u64</code>, <code>i32</code>) and XML escaping serializer helpers.</li><li><strong>TopoGrafix GPX 1.1 &amp; 1.0 (<code>gpx.blood</code>):</strong></li><li>Complete <code>Gpx</code>, <code>Metadata</code>, <code>Person</code>, <code>GpxCopyright</code>, <code>Link</code>, <code>Bounds</code>, <code>Waypoint</code>, <code>Fix</code>, <code>Track</code>, <code>TrackSegment</code>, and <code>Route</code> data model.</li><li>Garmin <code>TrackPointExtension</code> (<code>hr</code>, <code>cad</code>/<code>cadence</code>, <code>atemp</code>/<code>temp</code>) parsing and round-trip serialization.</li><li><code>parse_gpx</code>, <code>parse_gpx_str</code>, <code>write_gpx</code>, and <code>write_gpx_into</code>.</li><li><strong>OGC KML 2.2 (<code>kml.blood</code>):</strong></li><li><code>KmlDocument</code>, recursive <code>KmlFolder</code>, <code>Placemark</code>, <code>KmlGeometry</code> (<code>Point</code>, <code>LineString</code>, <code>Polygon</code> with outer + inner cutout rings, <code>MultiGeometry</code>), <code>AltitudeMode</code>, and <code>lon,lat[,alt]</code> coordinate tuple parser (<code>parse_kml_coordinates</code>).</li><li><code>parse_kml</code>, <code>parse_kml_str</code>, <code>write_kml</code>, and <code>write_kml_into</code>.</li><li><strong>Garmin TCX v2 (<code>tcx.blood</code>):</strong></li><li><code>TcxDatabase</code>, <code>TcxActivity</code>, <code>TcxLap</code>, and <code>TcxTrackpoint</code> with heart rate (<code>HeartRateBpm</code>), cadence (<code>Cadence</code> / <code>RunCadence</code>), power (<code>Watts</code>), speed (<code>Speed</code>), and GPS-less indoor trackpoint support (<code>parse_tcx</code>, <code>parse_tcx_str</code>, <code>parse_tcx_database</code>).</li><li><strong>Core shared primitives &amp; ISO-8601 UTC timestamps (<code>types.blood</code>, <code>error.blood</code>):</strong></li><li>Zero-allocation <code>IsoTimestamp</code> parser &amp; formatter (<code>YYYY-MM-DDThh:mm[:ss[.frac]][Z|±hh:mm]</code>), <code>Coord</code>, <code>Bounds</code>, and <code>Copy</code> <code>GpxKmlError</code>.</li><li><strong>Geospatial analysis &amp; cross-format converters (<code>geo.blood</code>):</strong></li><li><code>haversine_distance_m</code> (WGS84 mean radius <code>6,371,008.8 m</code>), <code>distance_3d_m</code>, <code>track_stats</code>, <code>segment_stats</code>, <code>route_stats</code>.</li><li>Iterative stack-based <code>simplify_rdp</code> and <code>simplify_waypoints_rdp</code> (Ramer-Douglas-Peucker in meters).</li><li><code>gpx_to_kml</code>, <code>tcx_to_gpx</code>, and <code>kml_to_gpx</code>.</li><li><strong>Test &amp; verification suites (<code>gpx_tests.blood</code>, <code>kml_tcx_tests.blood</code>, <code>geo_tests.blood</code>):</strong></li><li>Upstream <code>georust/gpx</code> fixture parity, GPX/KML round-trips, TCX telemetry, geospatial analytics, <code>@budget(max_heap_allocs: 0)</code> proofs, and <code>std.Tape</code> property &amp; arbitrary/grammar-alphabet fuzz tests.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Geospatial &amp; Geometry. Topics: blood, blood-lang, geospatial, gps, gpx, kml, tcx, wasm32, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../geo-rstar/"><div class="pkg-card-top"><span class="pkg-name">geo-rstar</span><span class="pkg-ver">v0.2.1</span></div><p class="pkg-desc">2D geospatial algorithms, WGS84 geodesics, GeoJSON/WKT, and R*-tree spatial index</p></a><a class="pkg-card" href="../geohash-olc/"><div class="pkg-card-top"><span class="pkg-name">geohash-olc</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Geohash, Google Open Location Code (Plus Codes), Bing Quadkey, and Slippy Map Web Mercator spatial grid codecs</p></a><a class="pkg-card" href="../wkt-wkb/"><div class="pkg-card-top"><span class="pkg-name">wkt-wkb</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">OGC Simple Features WKT/EWKT and ISO/PostGIS WKB/EWKB geospatial codecs with GeoJSON bridge</p></a><a class="pkg-card" href="../mvt-polyline/"><div class="pkg-card-top"><span class="pkg-name">mvt-polyline</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">Mapbox Vector Tiles v2.1 (MVT) codec, Google Encoded Polyline 5/6, and Slippy Map XYZ/Quadkey/Mercator math</p></a><a class="pkg-card" href="../nmea-ais/"><div class="pkg-card-top"><span class="pkg-name">nmea-ais</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc NMEA 0183 GNSS/maritime sentence parser/formatter and ITU-R M.1371 AIS 6-bit armored multi-fragment decoder (Types 1-5, 18-19, 21, 24)</p></a><a class="pkg-card" href="../h3-hex/"><div class="pkg-card-top"><span class="pkg-name">h3-hex</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Uber H3 v4 hexagonal hierarchical spatial index (res 0-15, LatLng&lt;-&gt;CellIndex, grid_disk, pentagons, boundary, edges, compaction)</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../nmea-ais/"><span class="pager-dir">Previous package</span><span class="pager-name">nmea-ais</span></a><a class="next" href="../openpgp-wire/"><span class="pager-dir">Next package</span><span class="pager-name">openpgp-wire</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>
