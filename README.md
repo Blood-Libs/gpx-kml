@@ -1,8 +1,18 @@
 # `gpx_kml` (`Blood-Libs/gpx-kml` v0.1.0)
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/gpx-kml@v0.1.0 --name gpx_kml` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/gpx-kml/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/gpx-kml/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/gpx-kml@v0.1.0 --name gpx_kml`
+> **Docs & Benchmarks:** [blood-libs.github.io/gpx-kml/](https://blood-libs.github.io/gpx-kml/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Geospatial, Geometry & 3D
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 0.340 ms | 6.748 ms | **Blood 19.82× faster** |
+| WASM32 `Oz` gz | 46.8 KiB | 69.8 KiB | -33% |
+| Native ELF / RSS | 262.6 KiB / 2444 KiB | 486.1 KiB / 2676 KiB | -46% ELF |
+| LLVM Tests | 19/19 passed (1.19s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 Pure **Blood `v0.0.26`** geospatial parser, serializer, and analysis engine for:
 
